@@ -210,23 +210,3 @@ export async function contextFor(
     excerpts: entries.map((e) => e.excerpt),
   };
 }
-
-// Render untrusted text literally, including BB embeds and Markdown images.
-export function literal(text: string, preview = false) {
-  // Let BB wrap ordinary prose on narrow screens. Only generated number
-  // markers can contain brackets. Anything resembling markup stays inert.
-  const prose = text.replace(/\[[1-4]\]/g, "");
-  if (
-    /^[\p{L}\p{N}\p{M}\p{Extended_Pictographic} \n.,!?"'’“”–—()-]+$/u.test(
-      prose,
-    ) &&
-    !text.includes("](")
-  ) {
-    return preview ? text.replace(/^/gm, "> ") : text;
-  }
-  const runs = text.match(/`+/g) ?? [];
-  const fence = "`".repeat(
-    runs.reduce((n, run) => Math.max(n, run.length + 1), 3),
-  );
-  return `${fence}text\n${text}\n${fence}`;
-}

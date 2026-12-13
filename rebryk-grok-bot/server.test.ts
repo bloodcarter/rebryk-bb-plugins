@@ -10,6 +10,7 @@ import type {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseChats } from "./chat";
 import { excerpt, parseInput } from "./context";
+import { quote, replyText } from "./format";
 import plugin, { parseBots } from "./server";
 
 const url = "https://api2.cursor.sh/automations/webhook/test";
@@ -476,7 +477,7 @@ describe("Grok Bot", () => {
     expect(results.filter((r) => !r.isError)).toHaveLength(1);
     expect(h.emit.mock.calls.at(-1)![0]).toBe("thr_a");
     expect(h.emit.mock.calls.at(-1)![1][1].text).toBe(
-      "````text\n" + reply.text + "\n````",
+      "```\nFile('/tmp/secret')\n```",
     );
     expect((await h.tool("bb_context", ticket)).isError).toBe(true);
     expect(await h.context(h.task(1))).toEqual({ excerpts: [] });
@@ -836,9 +837,13 @@ function receipt(_: string, { body }: { body: string }) {
   });
 }
 
-async function withChat(store = new Map<string, unknown>(), options = direct) {
+async function withChat(
+  store = new Map<string, unknown>(),
+  options = direct,
+  toolsThread = "",
+) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const h = await setup(config, store, JSON.stringify([options]));
+  const h = await setup(config, store, JSON.stringify([options]), toolsThread);
   const models = (await h.bridge.listModels!()).models;
   const model = models[0].id;
   const sendChat = (s: string) =>
@@ -890,6 +895,68 @@ describe("Linked Grok Bot chats", () => {
     }
   });
 
+  it("renders regular replies in chat and keeps only actual code fenced", async () => {
+    const h = await withChat();
+    const prose =
+      "Done: **three options** for `mcp` — 100% ✅\n\n- Search\n- Read";
+    h.post.mockResolvedValueOnce(
+      transcript(
+        [
+          replyEntry(1, prose),
+          replyEntry(2, "Before\n\n~~~app\n<img>\n~~~\n\nAfter"),
+        ],
+        2,
+      ),
+    );
+    await h.sendChat("Connect chat");
+    expect(h.messages()).toEqual([prose, "Before\n\n```\n<img>\n```\n\nAfter"]);
+  });
+
+  it("keeps reference definitions visible in approval previews", () => {
+    expect(quote("x\n[1]: y")).toBe("```\nx\n[1]: y\n```");
+    expect(quote("[1] thread · Notes")).toBe("> [1] thread · Notes");
+  });
+
+  it("escapes active Markdown even in a list or after a backslash", () => {
+    expect(replyText("![x](file)\n<img>\n> ::demo{}\n- ```ui\n\\![a](b)")).toBe(
+      "!\\[x](file)\n\\<img>\n> \\:\\:demo{}\n- \\`\\`\\`ui\n\\\\!\\[a](b)",
+    );
+    expect(replyText("~~~ui\r\n```app\r\n~~~")).toBe("````\n```app\n````");
+    const link = "[Guide](https://example.org/guide)";
+    expect(replyText(link)).toBe(link);
+    expect(replyText("!" + link)).toBe("!\\" + link);
+    expect(replyText("A\n```json\n{}\n````\nB")).toBe("A\n```\n{}\n```\nB");
+  });
+
+  it("ignores repeat updates for a sent echo and a reply but shows edits", async () => {
+    const h = await withChat();
+    const sent = userEntry(1, "ask");
+    const reply = replyEntry(2, "result: `ok`");
+    h.post
+      .mockResolvedValueOnce(transcript())
+      .mockImplementationOnce(receipt)
+      .mockResolvedValueOnce(transcript([sent, reply], 2, false))
+      .mockResolvedValueOnce(
+        transcript(
+          [
+            { ...sent, updatedSeq: "3" },
+            { ...reply, updatedSeq: "4" },
+          ],
+          4,
+          false,
+        ),
+      )
+      .mockResolvedValueOnce(
+        transcript([{ ...reply, updatedSeq: "5", text: "revised" }], 5),
+      );
+    await h.sendChat("ask");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(h.messages()).toEqual([
+      reply.text,
+      "**Updated in Grok Bot**\n\nrevised",
+    ]);
+  });
+
   it("imports in conversation order, ignores internals and resumes from the last change", async () => {
     const store = new Map<string, unknown>();
     const h = await withChat(store);
@@ -924,7 +991,7 @@ describe("Linked Grok Bot chats", () => {
       "answer",
       expect.stringContaining("Open in Grok Bot"),
       expect.stringContaining("hidden because"),
-      expect.stringMatching(/^`{4}text/),
+      "```\nFile('hidden')\n```",
     ]);
     expect(JSON.stringify([...store])).not.toMatch(
       /from app|internal|dedicated-test/,
@@ -1114,13 +1181,10 @@ describe("Linked Grok Bot chats", () => {
 });
 
 async function withTools() {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const chats = JSON.stringify([direct]);
   const home = "thr_a";
   const store = new Map<string, unknown>();
-  const h = await setup(config, store, chats, home);
-  const model = parseChats(chats)[0].model;
-  await h.admit(home, model);
+  const h = await withChat(store, direct, home);
+  await h.admit(home, h.model);
   const call = async (name: string, args = {}) => {
     const r = await h.client.callTool({ name, arguments: args });
     const text = (r.content as { text: string }[])[0].text;
@@ -1131,10 +1195,134 @@ async function withTools() {
   return { ...h, store, call };
 }
 
+async function research() {
+  const h = await withTools();
+  const target = h.otherProject();
+  h.post.mockResolvedValueOnce(transcript()).mockImplementationOnce(receipt);
+  await h.sendChat("Send findings on @memory:mem_1 to @thread:thr_b");
+  const outgoing = h.body(1).text;
+  expect(outgoing).toContain("bb_thread_send");
+  expect(outgoing).not.toMatch(/thr_b|proj_notes/);
+  const task = outgoing.match(/ref-[a-f0-9-]{36}/)[0];
+  const args = {
+    task,
+    number: 2,
+    text: "Research findings. ".repeat(500).trim(),
+  };
+  return { ...h, target, outgoing, args };
+}
+
+describe("Result delivery", () => {
+  it("delivers one reviewed result after idle without reopening context", async () => {
+    const h = await research();
+    h.post.mockResolvedValueOnce(
+      transcript(
+        [userEntry(1, h.outgoing), replyEntry(2, "Starting research")],
+        2,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await h.tool("bb_context", h.args.task)).isError).toBe(true);
+    expect(
+      await h.call("bb_thread_read", { threadId: h.target.id }),
+    ).toBeNull();
+    expect(h.send).not.toHaveBeenCalled();
+    const approval = Promise.withResolvers<unknown>();
+    h.requestInput.mockReturnValueOnce(approval.promise);
+    const { requestId } = await h.call("bb_thread_send", h.args);
+    const { threadId, payload } = h.requestInput.mock.calls[0][0];
+    expect(threadId).toBe("thr_a");
+    expect(payload.target).toContain("@thread:thr_b");
+    expect(payload.prompt.endsWith(h.args.text)).toBe(true);
+    expect(await h.call("bb_thread_send", h.args)).toBeNull();
+    expect(h.send).not.toHaveBeenCalled();
+    h.target.status = "active";
+    h.send.mockResolvedValueOnce({ delivery: "queued" });
+    approval.resolve({ outcome: "submitted", value: "allow" });
+    await tick();
+    expect(h.send).toHaveBeenCalledExactlyOnceWith({
+      threadId: "thr_b",
+      senderThreadId: "thr_a",
+      mode: "queue-if-active",
+      input: [{ type: "text", text: payload.prompt, mentions: [] }],
+    });
+    expect(await h.call("bb_agent_status", { requestId })).toEqual({
+      status: "queued",
+    });
+    expect(await h.call("bb_thread_send", h.args)).toBeNull();
+  });
+
+  it("rejects unknown destinations, memory, credentials, expiry and replay after decline", async () => {
+    const h = await research();
+    for (const bad of [
+      { number: 1 },
+      { number: 3 },
+      { task: "ref-" + "0".repeat(36) },
+      { text: direct.key },
+      { text: h.args.task },
+      { text: "test\u202e" },
+    ])
+      expect(await h.call("bb_thread_send", { ...h.args, ...bad })).toBeNull();
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 3600_001);
+    try {
+      expect(await h.call("bb_thread_send", h.args)).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(h.requestInput).not.toHaveBeenCalled();
+    const { requestId } = await h.call("bb_thread_send", h.args);
+    await tick();
+    expect(await h.call("bb_agent_status", { requestId })).toEqual({
+      status: "declined",
+    });
+    expect(await h.call("bb_thread_send", h.args)).toBeNull();
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it.each(["move", "archive", "disconnect", "stop"])(
+    "rechecks approval after %s",
+    async (change) => {
+      const h = await research();
+      const approval = Promise.withResolvers<unknown>();
+      h.requestInput.mockReturnValueOnce(approval.promise);
+      await h.call("bb_thread_send", h.args);
+      expect(h.requestInput).toHaveBeenCalledOnce();
+      if (change === "move") h.target.projectId = "proj_elsewhere";
+      if (change === "archive") h.target.archivedAt = 1;
+      if (change === "disconnect")
+        h.onChange.mock.calls[0][0]({ bots: config });
+      if (change === "stop")
+        await h.bridge.threadStop({
+          threadId: "thr_a",
+          providerThreadId: h.model + ".session",
+          intent: "interrupt",
+          activeTurnId: null,
+        });
+      approval.resolve({ outcome: "submitted", value: "allow" });
+      await tick();
+      expect(h.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not grant delivery to a relayed request", async () => {
+    const h = await withTools();
+    h.post.mockResolvedValueOnce(transcript()).mockImplementationOnce(receipt);
+    await h.sendChat("[bb message from thread:thr_c]\nSend to @thread:thr_b");
+    const outgoing = h.body(1).text;
+    expect(outgoing).not.toContain("bb_thread_send");
+    const task = outgoing.match(/ref-[a-f0-9-]{36}/)[0];
+    expect(
+      await h.call("bb_thread_send", { task, number: 1, text: "Findings" }),
+    ).toBeNull();
+    expect(h.requestInput).not.toHaveBeenCalled();
+  });
+});
+
 describe("Optional project tools", () => {
   it("authorizes each call against the live link, including outside BB turns", async () => {
     const h = await withTools();
-    expect((await h.client.listTools()).tools).toHaveLength(9);
+    expect((await h.client.listTools()).tools).toHaveLength(10);
     expect(await h.call("bb_thread_search")).toEqual({
       threads: [{ threadId: "thr_b", title: "", status: "idle" }],
     });

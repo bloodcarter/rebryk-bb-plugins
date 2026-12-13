@@ -16,7 +16,8 @@ answer separately.
 Give the connector access to one linked BB project. Grok can search and
 read visible threads and global and project memory without a preview.
 Anyone using that connector gets the same access. Approve each request to
-start a Claude Code or Codex agent in BB. Project tools are off by default.
+start an agent or send a result to a thread you linked. Project tools are
+off by default.
 
 ## What you need
 

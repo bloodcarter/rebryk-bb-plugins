@@ -66,12 +66,15 @@ the JSON out of chats and logs.
   bridge can add messages to the timeline without starting another agent.
   Other BB threads can refer to those messages like any other thread output.
   Edits appear as updates. Deletions do not remove earlier copies. View
-  calls, attachments and interactive cards in Grok. Remote markup and BB
-  embeds are displayed as text.
+  calls, attachments and interactive cards in Grok.
+- Replies use BB's text formatting, including lists, bold and inline code.
+  Simple HTTPS links stay clickable. Check their destination before opening.
+  Code samples have no language tag. HTML, images and BB embeds stay inert.
+  Repeated updates to recent messages with unchanged text are skipped.
 - Archive or delete the BB thread to pause sync. A new link imports the
   existing Grok conversation again. The server keeps a thread ID, sequence
-  numbers and an outgoing message hash for echo suppression in plugin
-  storage. It saves the actual conversation in the BB thread.
+  numbers and hashes of the outgoing message and up to 32 recent entries
+  in plugin storage. It saves the actual conversation in the BB thread.
 - The chat transport follows the experimental `/v0/grokbot/sessions` API
   used by
   [Cursor BDK 0.2.18](https://www.npmjs.com/package/@cursor/bdk/v/0.2.18).
@@ -97,7 +100,8 @@ the JSON out of chats and logs.
   `bb_ask` once to ask an idle linked agent a question. Review the question
   before the agent starts and approve sharing its answer separately. The
   agent keeps its own permissions and can incur costs. Questions cannot be
-  recalled. Access ends with the turn or after ten minutes.
+  recalled. Excerpt and question access ends with the turn or after ten
+  minutes.
 - By default the connector requires its token and a current reference or
   task ID. The optional project tools below grant separate read access.
 
@@ -127,7 +131,8 @@ the JSON out of chats and logs.
 After connecting MCP, enter the linked BB thread ID (`thr_…`) in **BB
 project tools for Grok** in plugin settings. This works from the Grok app
 and BB, including between BB turns. Try “Find the release thread in BB and
-summarize the latest reply.” No mention or task ID is required.
+summarize the latest reply.” Reading this project needs no mention or task
+ID.
 
 **Anyone using this connector can read without a preview.** This includes
 other bots and routines using the same credential. Only enable this if
@@ -141,6 +146,18 @@ It cannot reliably identify private information in text.
   hidden threads, system messages, files and tool calls.
 - `bb_memory_search` searches summaries, names, tags and details.
   `bb_memory_get` reads one record by ID. Both require BB's Memory plugin.
+- To deliver a result, enable `tools` for the synced chat. In BB, ask
+  “Research this topic and send the findings to @thread:thr_ID” with the
+  destination selected or pasted. First review the excerpt going to Grok.
+  The bot can then call `bb_thread_send` once with the task, reference
+  number and full result (up to 32,000 characters). This works for up to
+  an hour, even if the initial turn has finished. The plugin keeps at most
+  32 recent delivery references in memory.
+- Check the destination, project and exact message in BB. **Send once**
+  starts a turn with the agent's permissions or queues it if busy. The
+  agent can incur costs. Delivery does not return its reply to Grok or
+  grant read access to another project. A mention alone sends no result.
+  Only user-selected threads outside Grok Bot can receive results.
 - `bb_agent_start` requests a new Claude Code or Codex child thread in the
   project's default environment. Review the task, model and project in
   the linked BB thread. **Start once** grants that task the agent's normal
@@ -148,8 +165,10 @@ It cannot reliably identify private information in text.
   beyond this project's conversations and incur costs. Grok can read the
   child's conversation. Decline or leave the request for five minutes to
   cancel it. Only one request can wait at a time.
-- `bb_agent_status` takes the returned `requestId`. Once started, use
-  `bb_thread_read` with the child's `threadId` for progress and answers.
+- `bb_agent_status` takes the returned `requestId` for a delivery or agent
+  request. A pending request needs approval. A queued message is already
+  in BB. For a new agent, use `bb_thread_read` with the child's `threadId`
+  for progress and answers.
 
 Clear the setting to revoke project access. Archiving or deleting the
 linked thread also blocks access. Any plugin settings change or reload

@@ -4,7 +4,8 @@ import type {
   experimental_PluginServerBridgeHost as Host,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { literal, UserError } from "./context";
+import { UserError } from "./context";
+import { quote, replyText } from "./format";
 
 const config = z
   .array(
@@ -64,6 +65,7 @@ interface Progress {
   cursor: string;
   last: string;
   echo?: { hash: string; until: number };
+  recent?: [string, string][];
 }
 
 function digest(text: string) {
@@ -145,12 +147,6 @@ function render(
   edited: boolean,
   sensitive: (text: string) => boolean,
 ) {
-  if (
-    !user(entry) &&
-    entry.kind !== "send-message" &&
-    entry.kind !== "voice-call"
-  )
-    return [];
   const label = user(entry) ? "**You · Grok Bot**\n\n" : "";
   const content = !entry.text?.trim()
     ? entry.kind === "voice-call"
@@ -158,7 +154,9 @@ function render(
       : "Attachment or card · Open in Grok Bot"
     : sensitive(entry.text)
       ? "Message hidden because it may contain credentials."
-      : literal(entry.text, user(entry));
+      : user(entry)
+        ? quote(entry.text)
+        : replyText(entry.text);
   const text = (edited ? "**Updated in Grok Bot**\n\n" : "") + label + content;
   const key = { providerItemId: "grok-" + entry.updatedSeq };
   return [
@@ -197,9 +195,24 @@ export function mirror(
       const deltas: Parameters<Host["emit"]>[1][number][] = [];
       const expired = state.echo && state.echo.until <= Date.now();
       if (expired) delete state.echo;
+      const recent = new Map(state.recent);
       for (const entry of data.entries) {
         const edited = BigInt(entry.seq) <= BigInt(state.last);
         if (!edited) state.last = entry.seq;
+        if (
+          !user(entry) &&
+          entry.kind !== "send-message" &&
+          entry.kind !== "voice-call"
+        )
+          continue;
+        // Grok can advance updatedSeq without changing a message.
+        // Remember the outgoing echo too, or it returns as a user edit.
+        const hash = digest(
+          JSON.stringify([entry.kind, entry.role, entry.text]),
+        );
+        if (edited && recent.get(entry.seq) === hash) continue;
+        recent.set(entry.seq, hash);
+        if (recent.size > 32) recent.delete(recent.keys().next().value!);
         if (!edited && user(entry)) {
           posted = true;
           // Entries have no client message ID. Never discard a different text.
@@ -223,6 +236,7 @@ export function mirror(
         host.emit(state.thread, deltas);
       }
       state.cursor = data.cursor;
+      state.recent = [...recent];
       if (expired || before !== data.cursor || before === "0")
         await kv.set(key, state);
       if (!data.more) return { idle: data.idle, replied, posted };
