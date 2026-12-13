@@ -441,7 +441,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.providers.register({
     id,
     displayName: "Grok Bot",
-    icon: "Bot",
+    icon: "./assets/icon.svg",
     experimental_placement: "server",
     experimental_serverBridge: bridge,
     strings: {

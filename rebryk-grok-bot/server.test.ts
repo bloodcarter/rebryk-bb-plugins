@@ -132,8 +132,8 @@ async function setup(bots = config) {
     expect(response.isError).toBeFalsy();
     return JSON.parse((response.content as { text: string }[])[0].text);
   };
-  const task = (index = 0) =>
-    JSON.parse(post.mock.calls[index][1].body).task as string;
+  const body = (index: number) => JSON.parse(post.mock.calls[index][1].body);
+  const task = (index = 0) => body(index).task as string;
   async function start(prompt: string, overrides: Partial<Turn> = {}) {
     await bridge.turnStart({
       threadId: "thr_a",
@@ -159,6 +159,7 @@ async function setup(bots = config) {
     post,
     start,
     client,
+    body,
     task,
     tool,
     context,
@@ -257,6 +258,7 @@ describe("Grok Bot", () => {
     });
     const ticket = h.task();
     expect(h.task(1)).not.toEqual(ticket);
+    expect(h.body(1).conversation).not.toBe(h.body(0).conversation);
     const [endpoint, request] = h.post.mock.calls[0];
     expect(endpoint).toBe(url);
     expect(request).toMatchObject({
@@ -285,7 +287,10 @@ describe("Grok Bot", () => {
     );
     expect((await h.tool("bb_context", ticket)).isError).toBe(true);
     expect(await h.context(h.task(1))).toEqual({ excerpts: [] });
+    await h.tool("bb_reply", h.task(1), { text: "other answer" });
+    expect(h.emit.mock.calls.at(-1)![0]).toBe("thr_b");
     await h.start("revise");
+    expect(h.body(2).conversation).toBe(h.body(0).conversation);
     expect((await h.context(h.task(2))).previous).toEqual(reply.text);
   });
 

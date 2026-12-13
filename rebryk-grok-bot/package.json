@@ -21,7 +21,7 @@
     "name": "Grok Bot",
     "description": "Choose a personal Grok Bot in BB, send it a task and get a reply in the same thread. Share selected messages and memory summaries per task.",
     "branding": {
-      "icon": "Bot"
+      "icon": "./assets/icon.svg"
     },
     "server": "./server.ts",
     "skills": []

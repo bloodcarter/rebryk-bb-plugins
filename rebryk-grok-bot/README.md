@@ -73,6 +73,18 @@ check the bot's chat before trying again. BB never retries the webhook
 itself through this plugin. A stop in BB closes the return path. A routine
 that already started can keep running in Grok and consume usage.
 
+## Use one bot in several threads
+
+You can choose the same bot in several BB threads. Each has its own
+conversation ID and previous reply. Each task has its own return ticket,
+so replies can arrive in any order. A BB thread accepts one task at a time.
+
+All those threads call the same routine. The conversation ID is a label
+for the routine. It does not create a new chat in Grok. The bot can post
+results in its own chat, but BB messages do not appear there automatically.
+The bot keeps its [memory](https://docs.grok.com/grok-bot/bots) across
+chats. All your personal bots share a cloud computer.
+
 ## What crosses the boundary
 
 - The visible message (up to 8,000 characters), an opaque conversation ID,
