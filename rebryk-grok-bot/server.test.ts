@@ -51,6 +51,7 @@ async function setup(
   store = new Map<string, unknown>(),
   chats = "",
   toolsThread = "",
+  accountKey?: string,
 ) {
   const emit = vi.fn();
   const requestInteraction = vi.fn().mockResolvedValue(answer());
@@ -133,8 +134,16 @@ async function setup(
   const route = vi.fn();
   const onChange = vi.fn();
   const needsConfiguration = vi.fn();
+  let values = { bots, chats, toolsThread, accountKey };
+  const update = vi.fn(async (patch: Partial<typeof values>) => {
+    const prev = values;
+    values = { ...values, ...patch };
+    onChange.mock.calls[0][0](values, prev);
+    return values;
+  });
   const define = vi.fn(() => ({
-    get: async () => ({ bots, chats, toolsThread }),
+    get: async () => values,
+    experimental_set: update,
     onChange,
   }));
   await plugin({
@@ -154,6 +163,7 @@ async function setup(
     sdk: {
       projects: {
         get: async () => ({ name: "Example" }),
+        list: async () => [{ id: "proj_test", name: "Example" }],
         newThreadExecution: async ({ providerId }: { providerId: string }) => ({
           providerId,
           model: "example-model",
@@ -205,7 +215,7 @@ async function setup(
   };
   const body = (index: number) => JSON.parse(post.mock.calls[index][1].body);
   const task = (index = 0) => body(index).task as string;
-  const { botThread } = rpc.mock.calls[0][1];
+  const { botThread, addBot } = rpc.mock.calls[0][1];
   const admit = (
     threadId: string,
     model = writer.model,
@@ -249,6 +259,21 @@ async function setup(
     provider,
     admit,
     botThread,
+    update,
+    add: (
+      name: string,
+      mode = "connect",
+      projectId = "proj_test",
+      kind = "client",
+      signal = new AbortController().signal,
+    ) =>
+      addBot(
+        { name, projectId, mode },
+        {
+          experimental_caller: { kind },
+          experimental_signal: signal,
+        },
+      ),
     list,
     bridge,
     emit,
@@ -290,6 +315,7 @@ describe("Grok Bot", () => {
     const h = await setup();
     expect(h.provider.experimental_placement).toBe("server");
     expect(h.define).toHaveBeenCalledWith({
+      accountKey: expect.objectContaining({ secret: true }),
       bots: expect.objectContaining({ secret: true }),
       chats: expect.objectContaining({ secret: true }),
       toolsThread: expect.objectContaining({ type: "string" }),
@@ -360,7 +386,6 @@ describe("Grok Bot", () => {
       threadId: "thr_a",
       projectId: "proj_test",
       name: "Writer",
-      onlyBot: true,
     });
     expect((await next.admit("thr_a")).action).toBe("proceed");
     expect(
@@ -823,7 +848,7 @@ const replyEntry = (seq: number, text?: string) => ({
   kind: "send-message",
   text,
 });
-function transcript(entries: object[] = [], tail = 0, idle = true) {
+function transcript(entries: object[] = [], tail = -1, idle = true) {
   return Response.json({
     entries,
     latestUpdatedSeq: String(tail),
@@ -863,10 +888,195 @@ async function withChat(
   return { ...h, model, models, sendChat, messages };
 }
 
+describe("Grok Bot setup", () => {
+  const empty = {
+    id: "new_chat",
+    name: "Marketing",
+    latestUpdatedSeq: "-1",
+    createdAtMs: Date.now(),
+  };
+
+  it("creates the first bot and starts only a local sync in the chosen project", async () => {
+    const h = await setup("", new Map(), "", "", direct.key);
+    h.post.mockResolvedValueOnce(Response.json(empty));
+    expect(await h.add(empty.name, "create")).toEqual({ threadId: "thr_new" });
+    expect(h.post).toHaveBeenCalledExactlyOnceWith(
+      "https://api.cursor.com/v0/grokbot/sessions",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        body: JSON.stringify({ name: empty.name }),
+      }),
+    );
+    const [bot] = parseChats(h.update.mock.calls[0][0].chats);
+    expect(bot.chat).toMatchObject({
+      session: empty.id,
+      projectId: direct.projectId,
+      tools: false,
+    });
+    expect(h.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: bot.model,
+        projectId: direct.projectId,
+        prompt: "Connect chat",
+        title: empty.name,
+      }),
+    );
+    expect(h.modelsChanged).toHaveBeenCalledOnce();
+    expect(JSON.stringify(await h.bridge.listModels!())).not.toContain(
+      direct.key,
+    );
+  });
+
+  it("appends without resetting a working bot or granting the new one project tools", async () => {
+    const h = await withChat();
+    h.post.mockResolvedValueOnce(transcript()).mockImplementationOnce(receipt);
+    await h.sendChat("wait");
+    h.post.mockResolvedValueOnce(
+      Response.json({ ...empty, latestUpdatedSeq: "9" }),
+    );
+    expect(await h.add(empty.name, "connect", "proj_different")).toEqual({
+      threadId: "thr_new",
+    });
+    const chats = parseChats(h.update.mock.calls[0][0].chats);
+    expect(chats[0]).toEqual(parseChats(JSON.stringify([direct]))[0]);
+    expect(chats[1]).toMatchObject({
+      key: direct.key,
+      chat: { projectId: "proj_different", tools: false },
+    });
+    expect(JSON.stringify(h.emit.mock.calls)).not.toContain("settings changed");
+    expect(await h.add(direct.name)).toEqual({ threadId: "thr_a" });
+    expect(
+      await h.add(direct.name, "connect", "proj_different"),
+    ).toHaveProperty("error");
+    expect(await h.add(direct.name, "create")).toHaveProperty("error");
+    expect(h.spawn).toHaveBeenCalledOnce();
+    expect(h.post).toHaveBeenCalledTimes(3);
+  });
+
+  it("relinks an archived bot by session without carrying tools to another project", async () => {
+    const h = await withChat(new Map(), direct, "thr_a");
+    await h.admit("thr_a", h.model);
+    h.list.mockResolvedValueOnce([]);
+    expect(await h.add(direct.name, "connect", "proj_new")).toEqual({
+      threadId: "thr_new",
+    });
+    expect(parseChats(h.update.mock.calls[0][0].chats)[0]).toMatchObject({
+      model: h.model,
+      chat: { session: direct.session, projectId: "proj_new", tools: false },
+    });
+    expect(h.post).not.toHaveBeenCalled();
+    expect(h.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "proj_new" }),
+    );
+  });
+
+  it("refuses ambiguous accounts, other plugins, credentials and name collisions before sending", async () => {
+    const h = await setup(
+      config,
+      new Map(),
+      JSON.stringify([
+        direct,
+        { ...direct, name: "Another", key: direct.key + "X", session: "other" },
+      ]),
+    );
+    expect(await h.add(empty.name)).toHaveProperty("error");
+    const single = await withChat();
+    expect(
+      await single.add(empty.name, "create", "proj_test", "plugin"),
+    ).toHaveProperty("error");
+    expect(await single.add(direct.key)).toHaveProperty("error");
+    expect(await single.add("reader")).toHaveProperty("error");
+    expect(h.post).not.toHaveBeenCalled();
+    expect(single.post).not.toHaveBeenCalled();
+  });
+
+  it("does not import old history on Create or save unexpected sessions", async () => {
+    const h = await withChat();
+    for (const result of [
+      { ...empty, latestUpdatedSeq: "0" },
+      { ...empty, createdAtMs: 10 },
+      { ...empty, id: direct.session },
+      { ...empty, name: "other" },
+      { ...empty, id: "bad/path" },
+      { id: empty.id, name: empty.name },
+    ]) {
+      h.post.mockResolvedValueOnce(Response.json(result));
+      expect(await h.add(empty.name, "create")).toHaveProperty("error");
+    }
+    h.post.mockResolvedValueOnce(new Response(direct.key, { status: 403 }));
+    expect(await h.add(empty.name)).toEqual({
+      error: "Update the Grok Bot chat key in plugin settings.",
+    });
+    expect(h.update).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it("serializes setup and leaves intervening settings changes intact", async () => {
+    const h = await withChat();
+    h.post.mockImplementationOnce(async () => {
+      await h.update({ chats: "" });
+      return Response.json(empty);
+    });
+    const first = h.add(empty.name);
+    expect(await h.add("Other")).toHaveProperty("error");
+    expect(await first).toHaveProperty("error");
+    expect(h.update).toHaveBeenCalledOnce();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it("persists a created session even if the UI closes before the save", async () => {
+    const h = await withChat();
+    const client = new AbortController();
+    h.post.mockImplementationOnce(async () => {
+      client.abort();
+      return Response.json(empty);
+    });
+    expect(
+      await h.add(
+        empty.name,
+        "create",
+        direct.projectId,
+        "client",
+        client.signal,
+      ),
+    ).toEqual({ threadId: "thr_new" });
+    expect(h.update).toHaveBeenCalledOnce();
+    expect(h.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("stops active work when adding another bot also rotates a key", async () => {
+    const h = await withChat();
+    h.post.mockResolvedValueOnce(transcript()).mockImplementationOnce(receipt);
+    await h.sendChat("wait");
+    await h.update({
+      chats: JSON.stringify([
+        { ...direct, key: direct.key + "-new" },
+        { ...direct, name: empty.name, session: empty.id },
+      ]),
+    });
+    expect(JSON.stringify(h.emit.mock.calls)).toContain("settings changed");
+  });
+
+  it("polls an empty chat and imports its first message at sequence zero", async () => {
+    const h = await withChat();
+    h.post
+      .mockResolvedValueOnce(transcript())
+      .mockResolvedValueOnce(transcript([replyEntry(0, "first")], 0));
+    await h.sendChat("Connect chat");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.messages()).toEqual(["first"]);
+  });
+});
+
 describe("Linked Grok Bot chats", () => {
   it("restricts initial import by author, project and session", async () => {
     const h = await withChat();
-    expect(h.models.map((m) => m.displayName)).toEqual(["My Bot", "Reader"]);
+    expect(h.models.map((m) => m.displayName)).toEqual([
+      "My Bot · Example",
+      "Reader",
+    ]);
     expect(JSON.stringify(h.models)).not.toContain(direct.key);
     expect(JSON.stringify(h.models)).not.toContain(direct.session);
     expect(
@@ -983,7 +1193,7 @@ describe("Linked Grok Bot chats", () => {
       );
     await h.sendChat("Connect chat");
     expect(h.post.mock.calls.map(([path]) => path)).toEqual([
-      base + "/entries?afterUpdatedSeq=0",
+      base + "/entries?afterUpdatedSeq=-1",
       base + "/entries?afterUpdatedSeq=3",
     ]);
     expect(h.messages()).toEqual([
@@ -1104,7 +1314,10 @@ describe("Linked Grok Bot chats", () => {
       name: "writer",
       replaces: "",
     });
-    expect(h.models.map((m) => m.displayName)).toEqual(["writer", "Reader"]);
+    expect(h.models.map((m) => m.displayName)).toEqual([
+      "writer · Example",
+      "Reader",
+    ]);
   });
 
   it("gives authenticated tools only the reviewed context until the turn ends", async () => {
@@ -1149,7 +1362,7 @@ describe("Linked Grok Bot chats", () => {
     await h.sendChat(direct.key);
     expect(h.post).not.toHaveBeenCalled();
     h.post
-      .mockResolvedValueOnce(transcript([], 0, false))
+      .mockResolvedValueOnce(transcript([], -1, false))
       .mockResolvedValueOnce(transcript())
       .mockRejectedValueOnce(Error(direct.key));
     await h.sendChat("busy");

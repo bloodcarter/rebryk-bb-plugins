@@ -14,12 +14,12 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { replyText } from "./format";
+import { providerId, registerPicker } from "./picker";
 import type { rpcContract } from "./server";
 
 type Target = NonNullable<PluginRpcResult<typeof rpcContract.botThread>> & {
   model: string;
 };
-const providerId = "rebryk-grok-bot";
 
 // Only the explicit Move draft action carries text across navigation. Keep the
 // original until BB has mounted the right composer and accepted the draft.
@@ -135,9 +135,7 @@ function BotThread() {
         // Selecting the provider tab previews the first bot. Leave the picker
         // open for a choice, and never redirect on a remembered default.
         const picked =
-          last?.providerId === providerId
-            ? last.model && last.model !== model
-            : last?.providerId && result.onlyBot;
+          last?.providerId === providerId && last.model && last.model !== model;
         if (
           picked &&
           composer.isEmpty &&
@@ -214,6 +212,7 @@ function ReviewRequest({
 }
 
 export default definePluginApp((app) => {
+  registerPicker(app);
   // Older synced replies were stored as a single text fence. Leave the
   // history intact and let BB render its usual code block everywhere else.
   app.slots.experimental_codeFenceRenderer({

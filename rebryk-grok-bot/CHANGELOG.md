@@ -5,9 +5,11 @@ gets a new version. Each version is tagged `rebryk-grok-bot/v<version>`.
 
 ## 0.1.0 (2026-12-12)
 
-- First release. Choose a Grok Bot in the model picker and return to its
-  thread across devices. Move a draft within the same project or archive
-  the thread to start fresh.
+- First release. Create or connect a bot from the Grok Bot tab or the
+  composer’s **+** menu. Pick the BB project and see the Grok Bot logo in
+  the sidebar. Archive the thread to reconnect in another project.
+- Return to the same thread across devices. Move a draft within its project
+  without sending it.
 - Sync chat history and new text in both directions with a dedicated
   Cursor login. Use webhook routines for individual tasks.
 - Show replies as formatted chat messages. Skip duplicate updates to

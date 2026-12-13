@@ -18,7 +18,35 @@ bb marketplace add git:https://github.com/rebryk/bb-plugins.git@main
 bb plugin install rebryk-grok-bot@sf-plugins
 ```
 
-## Connect a chat
+## Add a bot in BB
+
+Open **Grok Bots** in the composer's **+** menu. With a bot configured,
+you can also open the **Grok Bot** tab in the model picker. It lists each
+synced bot with its project. The two actions use the same setup form.
+
+- **New Grok Bot** creates a bot by name and opens its BB thread. Choose
+  its picture and color later in Grok. BB refuses to import an existing
+  conversation through this action.
+- **Connect existing bot** imports a conversation into the project you
+  choose. Check the exact name. **Grok creates an empty bot for an unknown
+  name**, even when connecting. BB asks you to confirm this before sending
+  the name. An existing BB link opens the same thread.
+- Several bots can share one project. To change a bot's project, archive
+  its BB thread first. Use **Connect existing bot** with the same name and
+  the new project. BB keeps the old copy in the archive and imports the
+  Grok history again. Enable tools separately for the new thread.
+
+BB reuses the key in **Grok Bot chats** if all connected chats use one
+key. For first use or multiple keys, save a Cursor API key in the secret
+**Grok Bot account key** setting or use the login helper below. The new
+thread starts with a local `Connect chat` sync. BB sends no prompt to
+Grok and grants no new project tools. The picker extensions depend on BB's
+layout. Use the **+** menu if the actions are missing from the picker.
+
+The checkbox is a reminder in the app. BB also lets local agents and CLI
+clients call the setup RPC directly. Only use a personal, trusted server.
+
+## Connect with the login helper
 
 Run these commands in a terminal on the machine running BB, from the
 `rebryk-grok-bot` directory of this repository. Use Node 22.13 or later.
@@ -38,16 +66,17 @@ node connect.mjs "Writer"
 2. In that project, start a visible thread with your bot. Send
    `Connect chat` to import history without sending anything to Grok.
    You can also send your first question directly.
-3. Pick the bot again on **New thread** to return to its thread. If BB
-   already selected the bot, use **Continue with** or open the sidebar.
+3. On **New thread**, choose the bot. Use **Continue with** if BB
+   already selected it, or open its thread from the sidebar.
    **Move draft to** transfers text and mentions only on request to an empty
    composer in the same project. Attachments stay with the original draft.
 
 Pass several quoted bot names to connect several bots. Use `--replace`
 with the full list to renew the key or change the list. Use `--tools`
 only after setting up the connector below. The SDK login normally expires
-after 90 days. Revoke unused keys in Cursor. Clear **Grok Bot chats** to
-disconnect. Existing copies in BB and Grok remain.
+after 90 days. Revoke unused keys in Cursor. Clear **Grok Bot chats** and
+**Grok Bot account key** to disconnect. Existing copies in BB and Grok
+remain.
 
 For manual setup, the secret holds a JSON array. Each entry has a display
 `name`, a Grok Bot `session` ID, a Cursor API `key` and a BB `projectId`.

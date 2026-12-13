@@ -21,7 +21,10 @@
     "name": "Grok Bot",
     "description": "Choose your Grok Bot by name and sync its chat with one BB thread across devices. Share selected messages and memory summaries.",
     "branding": {
-      "icon": "./assets/icon.svg"
+      "icon": "./assets/icon.svg",
+      "experimental_icons": {
+        "mark": "./assets/icon.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",
@@ -37,7 +40,9 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.7.0",
     "vitest": "^4.1.11"
   },

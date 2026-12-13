@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import type {
   BbPluginApi,
@@ -16,7 +17,7 @@ import {
   UserError,
 } from "./context";
 import { quote, replyText } from "./format";
-import { mirror, parseChats } from "./chat";
+import { accountKey, botName, mirror, openSession, parseChats } from "./chat";
 import { registerMcp, type TaskTools } from "./mcp";
 import { projectTools } from "./project-tools";
 
@@ -60,8 +61,20 @@ type Bot =
   | ReturnType<typeof parseBots>[number]
   | ReturnType<typeof parseChats>[number];
 type Tickets = Map<string, Promise<TaskTools | undefined>>;
+type Credentials = { key: string; url?: string }[];
 
 export const rpcContract = defineRpcContract({
+  addBot: {
+    input: z.strictObject({
+      name: botName,
+      projectId: z.string().regex(/^proj_[\w-]+$/),
+      mode: z.enum(["create", "connect"]),
+    }),
+    output: z.union([
+      z.object({ threadId: z.string() }),
+      z.object({ error: z.string() }),
+    ]),
+  },
   botThread: {
     input: z.string().regex(/^bot-[a-f0-9]{24}$/),
     output: z
@@ -69,18 +82,15 @@ export const rpcContract = defineRpcContract({
         threadId: z.string(),
         projectId: z.string(),
         name: z.string(),
-        onlyBot: z.boolean(),
       })
       .nullable(),
   },
 });
 
-function sensitive(text: string, bots: Bot[]) {
+function sensitive(text: string, bots: Credentials) {
   return (
     /ref-[a-f0-9-]{36}/i.test(text) ||
-    bots.some(
-      (b) => text.includes(b.key) || ("url" in b && text.includes(b.url)),
-    ) ||
+    bots.some((b) => text.includes(b.key) || (b.url && text.includes(b.url))) ||
     /-----BEGIN [\w ]*PRIVATE KEY-----|\bBearer\s+\S+|x-bb-plugin-token|(?:bbl_|bbt_|bba_)[\w-]{12,}|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{12,}|[a-f0-9]{64}|(?:password|token|secret|api[_-]?key)["']?\s*[:=]\s*["']?\S{6,}/i.test(
       text,
     )
@@ -92,7 +102,7 @@ function startTask(
   host: Host,
   turn: Turn,
   bot: Bot,
-  bots: Bot[],
+  bots: Credentials,
   tickets: Tickets,
   onEnd: (reply?: string) => void,
   chat?: ReturnType<typeof mirror>,
@@ -414,6 +424,14 @@ function startTask(
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    accountKey: {
+      type: "string",
+      secret: true,
+      label: "Grok Bot account key",
+      description:
+        "Optional Cursor API key for adding bots from BB. Otherwise BB uses the single account in Grok Bot chats. Use a personal BB server only.",
+      experimental_schema: accountKey,
+    },
     toolsThread: {
       type: "string",
       label: "BB project tools for Grok",
@@ -452,18 +470,21 @@ export default async function plugin(bb: BbPluginApi) {
       }, "Check each unique name, Grok routine webhook URL and key."),
     },
   });
-  let credentials: Bot[] = [];
+  let credentials: Credentials = [];
   function configuredBots({
     bots,
     chats,
+    accountKey,
   }: {
     bots?: string;
     chats?: string;
+    accountKey?: string;
   }): Bot[] {
     try {
       const direct = parseChats(chats);
       const routines = parseBots(bots);
       credentials = [...direct, ...routines];
+      if (accountKey) credentials.push({ key: accountKey });
       return [
         ...direct,
         ...routines.filter(
@@ -499,7 +520,120 @@ export default async function plugin(bb: BbPluginApi) {
     if (thread?.providerId === id) return thread;
   }
 
+  // Server-placed spawn awaits the first dispatch hook, which records
+  // the binding. Keep concurrent setup attempts out until it returns.
+  let adding = false;
   bb.rpc.register(rpcContract, {
+    async addBot(
+      { name, projectId, mode },
+      { experimental_signal: signal, experimental_caller },
+    ) {
+      if (experimental_caller.kind !== "client" || sensitive(name, credentials))
+        return { error: "Check the bot name." };
+      if (adding)
+        return { error: "Another bot is being connected. Try again shortly." };
+      adding = true;
+      let error = "Check the project and Grok Bot settings.";
+      try {
+        const before = await settings.get();
+        const chats = parseChats(before.chats);
+        const known = chats.find(
+          (b) => b.name.toLowerCase() === name.toLowerCase(),
+        );
+        await bb.sdk.projects.get({ projectId, signal });
+        const entries = chats.map(({ name, key, chat }) => ({
+          name,
+          key,
+          ...chat,
+        }));
+        let bot = known;
+        if (known) {
+          if (mode === "create")
+            return {
+              error: "That bot is already connected. Choose another name.",
+            };
+          const thread = await currentThread((await bindings())[known.model]);
+          if (thread) {
+            if (
+              thread.projectId === projectId &&
+              known.chat.projectId === projectId
+            )
+              return { threadId: thread.id };
+            return {
+              error:
+                "Archive this bot’s current thread before connecting it in a different project.",
+            };
+          }
+          if (known.chat.projectId !== projectId) {
+            const entry = entries[chats.indexOf(known)];
+            entry.projectId = projectId;
+            entry.tools = false;
+          }
+        } else {
+          if (chats.length >= 20)
+            return { error: "Up to 20 chats can be connected." };
+          if (
+            parseBots(before.bots).some(
+              (b) => b.name.toLowerCase() === name.toLowerCase(),
+            )
+          )
+            return {
+              error:
+                "A routine already uses this name. Rename the routine first.",
+            };
+          const keys = new Set(chats.map((b) => b.key));
+          const key =
+            before.accountKey ?? (keys.size === 1 ? chats[0].key : undefined);
+          if (!key)
+            return {
+              error: "Set the Grok Bot account key in plugin settings first.",
+            };
+          signal.throwIfAborted();
+          error =
+            "Grok may have created a bot. Check its name in Grok before trying again.";
+          const session = await openSession(key, name, mode, signal);
+          if (chats.some((b) => b.chat.session === session))
+            return {
+              error:
+                "This Grok conversation is already connected under another name.",
+            };
+          entries.push({ name, projectId, key, session, tools: false });
+        }
+        if (!bot || bot.chat.projectId !== projectId) {
+          const next = JSON.stringify(entries);
+          const current = await settings.get();
+          if (
+            before.chats !== current.chats ||
+            before.accountKey !== current.accountKey ||
+            before.bots !== current.bots
+          )
+            return {
+              error:
+                "Settings changed. Check the bot in Grok before connecting again.",
+            };
+          // A request can disconnect after Grok creates the bot. Finish
+          // saving the link so the owner can reopen it on any device.
+          bot = known ?? parseChats(next).at(-1)!;
+          await settings.experimental_set({ chats: next });
+        }
+        error = "Bot saved. Use Connect existing bot to open its BB thread.";
+        const thread = await bb.sdk.threads.spawn({
+          projectId,
+          providerId: id,
+          model: bot.model,
+          title: bot.name,
+          prompt: "Connect chat",
+          environment: { type: "project-default" },
+          permissionMode: "accept-edits",
+          visibility: "visible",
+        });
+        return { threadId: thread.id };
+      } catch (e) {
+        return { error: e instanceof UserError ? e.message : error };
+      } finally {
+        adding = false;
+      }
+    },
     async botThread(model) {
       const bot = bots.find((b) => b.model === model);
       if (!bot) return null;
@@ -509,7 +643,6 @@ export default async function plugin(bb: BbPluginApi) {
             threadId: thread.id,
             projectId: thread.projectId,
             name: bot.name,
-            onlyBot: bots.length === 1,
           }
         : null;
     },
@@ -612,13 +745,23 @@ export default async function plugin(bb: BbPluginApi) {
     (ticket) => tickets.get(ticket),
     (server) => tools?.register(server),
   );
-  let changed: (() => void) | undefined;
-  settings.onChange((next) => {
-    // A secret change can replace the account behind a live approval.
-    tools?.dispose();
+  let changed: ((append: boolean) => void) | undefined;
+  settings.onChange((next, prev) => {
+    // Keep live approvals only when every original bot, including its
+    // key and permissions, is unchanged. Use the actual settings event.
+    const previous = bots;
     bots = configuredBots(next);
-    tools = connectTools(next.toolsThread);
-    changed?.();
+    const append =
+      bots.length > previous.length &&
+      next.toolsThread === prev?.toolsThread &&
+      next.bots === prev?.bots &&
+      next.accountKey === prev?.accountKey &&
+      previous.every((old) => bots.some((bot) => isDeepStrictEqual(old, bot)));
+    if (!append) {
+      tools?.dispose();
+      tools = connectTools(next.toolsThread);
+    }
+    changed?.(append);
   });
 
   function bridge(host: Host): Bridge {
@@ -627,7 +770,7 @@ export default async function plugin(bb: BbPluginApi) {
     const mirrors = new Map<string, ReturnType<typeof mirror>>();
     function listen() {
       for (const bot of bots) {
-        if (!("chat" in bot)) continue;
+        if (!("chat" in bot) || mirrors.has(bot.model)) continue;
         mirrors.set(
           bot.model,
           mirror(
@@ -658,17 +801,26 @@ export default async function plugin(bb: BbPluginApi) {
       for (const stop of active.values())
         stop("Grok Bot settings changed. Check Grok before retrying.");
     }
-    changed = () => {
-      reset();
+    changed = (append) => {
+      if (!append) reset();
       listen();
       host.modelsChanged();
     };
     return {
       async listModels() {
+        const projects = bots.some((b) => "chat" in b)
+          ? await bb.sdk.projects
+              .list({ includePersonal: true })
+              .catch(() => [])
+          : [];
+        const names = new Map(projects.map((p) => [p.id, p.name]));
         return {
           models: bots.map((bot, index) => ({
             id: bot.model,
-            displayName: bot.name,
+            displayName:
+              "chat" in bot && names.has(bot.chat.projectId)
+                ? bot.name + " · " + names.get(bot.chat.projectId)
+                : bot.name,
             description:
               "chat" in bot
                 ? "Synced Grok Bot chat"
@@ -757,7 +909,8 @@ export default async function plugin(bb: BbPluginApi) {
     experimental_placement: "server",
     experimental_serverBridge: bridge,
     strings: {
-      signInHint: "Add a chat or routine in Grok Bot plugin settings.",
+      signInHint:
+        "Set your Grok Bot account key and choose Grok Bots from the + menu.",
       expiredHint: "Update the key in Grok Bot plugin settings.",
       installUrl: "https://docs.grok.com/grok-bot/routine-triggers",
     },

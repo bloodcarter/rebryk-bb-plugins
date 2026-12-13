@@ -7,15 +7,19 @@ import { z } from "zod";
 import { UserError } from "./context";
 import { quote, replyText } from "./format";
 
+export const botName = z
+  .string()
+  .trim()
+  .regex(/^[\p{L}\p{N}_ -]{1,48}$/u);
+export const accountKey = z.string().regex(/^[\w.+/=-]{16,512}$/);
+const session = z.string().regex(/^[\w-]{1,128}$/);
+const endpoint = "https://api.cursor.com/v0/grokbot/sessions";
 const config = z
   .array(
     z.strictObject({
-      name: z
-        .string()
-        .trim()
-        .regex(/^[\p{L}\p{N}_ -]{1,48}$/u),
-      session: z.string().regex(/^[\w-]{1,128}$/),
-      key: z.string().regex(/^[\w.+/=-]{16,512}$/),
+      name: botName,
+      session,
+      key: accountKey,
       projectId: z.string().regex(/^proj_[\w-]+$/),
       tools: z.boolean().default(false),
       replaces: z.string().optional(),
@@ -42,6 +46,13 @@ export function parseChats(value = "") {
 type Chat = ReturnType<typeof parseChats>[number];
 type Kv = BbPluginApi["storage"]["kv"];
 const sequence = z.string().regex(/^\d{1,24}$/);
+const tail = z.union([sequence, z.literal("-1")]);
+const sessionResponse = z.object({
+  id: session,
+  name: z.string(),
+  latestUpdatedSeq: tail,
+  createdAtMs: z.number(),
+});
 const page = z.object({
   entries: z.array(
     z.object({
@@ -52,7 +63,7 @@ const page = z.object({
       text: z.string().optional(),
     }),
   ),
-  latestUpdatedSeq: sequence,
+  latestUpdatedSeq: tail,
   turn: z.object({
     idle: z.boolean(),
     inFlight: z.boolean(),
@@ -77,25 +88,22 @@ function echoHash(text: string) {
 }
 
 async function request(
-  bot: Chat,
+  key: string,
   signal: AbortSignal,
   path: string,
   body?: object,
 ) {
-  const response = await fetch(
-    "https://api.cursor.com/v0/grokbot/sessions/" + bot.chat.session + path,
-    {
-      method: body ? "POST" : "GET",
-      headers: {
-        Authorization: "Bearer " + bot.key,
-        "Content-Type": "application/json",
-      },
-      credentials: "omit",
-      redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-      body: body ? JSON.stringify(body) : undefined,
+  const response = await fetch(endpoint + path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: "Bearer " + key,
+      "Content-Type": "application/json",
     },
-  );
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    body: body ? JSON.stringify(body) : undefined,
+  });
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     throw new UserError(
@@ -107,6 +115,30 @@ async function request(
   return response.json();
 }
 
+// The API only has get-or-create. Follow the BDK's empty, recent session
+// check. Never import a pre-existing transcript through the Create action.
+export async function openSession(
+  key: string,
+  name: string,
+  mode: "create" | "connect",
+  signal: AbortSignal,
+) {
+  const started = Date.now();
+  const result = sessionResponse.parse(
+    await request(key, signal, "", { name }),
+  );
+  if (result.name !== name)
+    throw new UserError("Check the exact bot name in Grok Bot.");
+  if (
+    mode === "create" &&
+    (result.latestUpdatedSeq !== "-1" || result.createdAtMs < started - 60_000)
+  )
+    throw new UserError(
+      "This bot may already exist. Choose Connect existing bot to import its chat.",
+    );
+  return result.id;
+}
+
 // Changes arrive in update order. Sort each batch in conversation order
 // and checkpoint large imports so a failed read can resume.
 async function read(bot: Chat, signal: AbortSignal, cursor: string) {
@@ -114,7 +146,11 @@ async function read(bot: Chat, signal: AbortSignal, cursor: string) {
   for (let i = 1; ; i++) {
     signal.throwIfAborted();
     const data = page.parse(
-      await request(bot, signal, "/entries?afterUpdatedSeq=" + cursor),
+      await request(
+        bot.key,
+        signal,
+        "/" + bot.chat.session + "/entries?afterUpdatedSeq=" + cursor,
+      ),
     );
     for (const entry of data.entries) {
       if (BigInt(entry.updatedSeq) <= BigInt(cursor))
@@ -237,7 +273,7 @@ export function mirror(
       }
       state.cursor = data.cursor;
       state.recent = [...recent];
-      if (expired || before !== data.cursor || before === "0")
+      if (expired || before !== data.cursor || (!background && before === "-1"))
         await kv.set(key, state);
       if (!data.more) return { idle: data.idle, replied, posted };
     }
@@ -281,7 +317,7 @@ export function mirror(
         throw new UserError("Open this bot in the configured project.");
       const saved = await kv.get<Progress>(key);
       const state: Progress =
-        saved?.thread === thread ? saved : { thread, cursor: "0", last: "0" };
+        saved?.thread === thread ? saved : { thread, cursor: "-1", last: "-1" };
       const { idle } = await refresh(state, signal, false);
       signal.throwIfAborted();
       if (text === undefined) return finish();
@@ -294,10 +330,15 @@ export function mirror(
       signal.throwIfAborted();
       const messageId = randomUUID();
       try {
-        const receipt = await request(bot, signal, "/messages", {
-          text,
-          messageId,
-        });
+        const receipt = await request(
+          bot.key,
+          signal,
+          "/" + bot.chat.session + "/messages",
+          {
+            text,
+            messageId,
+          },
+        );
         if (
           receipt.messageId !== messageId ||
           !["accepted_temporal", "duplicate"].includes(receipt.delivery)
