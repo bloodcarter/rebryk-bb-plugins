@@ -84,10 +84,13 @@ the JSON out of chats and logs.
   before forwarding another agent's message. The plugin checks for common
   credential patterns and hides suspicious replies. It cannot detect all
   secrets. Keep them out of both chats.
-- Mention a thread or use `@thread:thr_ID` for its latest output. Use
-  `@thread:thr_ID#msg=42` for one message. The thread must be visible in
-  this project. Use `@memory:mem_ID` for a project or global summary.
-  Review up to four excerpts, each up to 1,200 characters plus a truncation
+- Type `@` in BB and select a visible, unarchived thread for its latest
+  output. You can choose a thread from another project. The plugin flags
+  this in the preview and asks before sharing. Plain IDs and references from
+  other agents stay within the bot's project. Use `@thread:thr_ID` for
+  the latest output or `@thread:thr_ID#msg=42` for one message.
+- Use `@memory:mem_ID` for a summary from the bot's project or global memory.
+- Review up to four excerpts, each up to 1,200 characters plus a truncation
   mark. Approved thread titles and excerpts go with numbered references.
   Without MCP, the plugin appends them to the message in Grok.
 - With MCP, the message includes an expiring reference ID. The connected

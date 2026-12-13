@@ -21,6 +21,21 @@ const answer = (choice = "allow") => ({
   answers: { consent: { selected: [choice] } },
 });
 const text = (text: string) => ({ type: "text" as const, text, mentions: [] });
+const picked = (projectId: string) => ({
+  ...text("Use @draft"),
+  mentions: [
+    {
+      start: 4,
+      end: 10,
+      resource: {
+        kind: "thread" as const,
+        threadId: "thr_b",
+        projectId,
+        label: "draft",
+      },
+    },
+  ],
+});
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const cleanup: (() => void | Promise<void>)[] = [];
 
@@ -49,6 +64,13 @@ async function setup(
     providerId: "test",
   };
   const get = vi.fn(async ({ threadId }) => ({ ...thread, id: threadId }));
+  function otherProject() {
+    const target = { ...thread, id: "thr_b", projectId: "proj_notes" };
+    get.mockImplementation(async ({ threadId }) =>
+      threadId === target.id ? target : { ...thread, id: threadId },
+    );
+    return target;
+  }
   const providerId = "rebryk-grok-bot";
   const list = vi.fn(async ({ threadIds }) => [
     { ...thread, id: threadIds[0], providerId },
@@ -223,6 +245,7 @@ async function setup(
     modelsChanged,
     onChange,
     needsConfiguration,
+    otherProject,
     get,
     send,
     output,
@@ -587,6 +610,75 @@ describe("Grok Bot", () => {
     expect((await h.context(h.task(1))).question).toEqual({
       status: "unavailable",
     });
+  });
+
+  it("limits cross-project access to the selected thread and reviewed answer", async () => {
+    const h = await setup();
+    h.otherProject();
+    const input = [picked("proj_notes"), text("and @memory:mem_1")];
+    h.requestInteraction.mockResolvedValueOnce(answer("cancel"));
+    await h.start("", { input });
+    const preview =
+      h.requestInteraction.mock.calls[0][0].payload.questions[0].prompt;
+    expect(preview).toContain("another BB project");
+    expect(preview).toContain("last reply");
+    expect(h.post).not.toHaveBeenCalled();
+
+    await h.start("", { input });
+    expect(h.body(0).message).toBe("Use [1]\nand [2]");
+    expect(await h.context(h.task())).toEqual({
+      excerpts: [
+        { number: 1, kind: "thread", text: "last reply" },
+        { number: 2, kind: "memory", text: "short" },
+      ],
+    });
+    await h.tool("bb_ask", h.task(), { number: 1, question: "When?" });
+    await tick();
+    expect(h.requestInteraction).toHaveBeenCalledTimes(4);
+    for (const [request] of h.requestInteraction.mock.calls)
+      expect(request.payload.questions[0].prompt).toContain(
+        "another BB project",
+      );
+    expect(h.send).toHaveBeenCalledOnce();
+    expect((await h.context(h.task())).question.answer).toBe("approved answer");
+  });
+
+  it("blocks stale, hidden and relayed cross-project references before reading", async () => {
+    const h = await setup();
+    const target = h.otherProject();
+    await h.start("@thread:thr_b");
+    await h.start("", { input: [picked("proj_elsewhere")] });
+    await h.start("", {
+      input: [text("[bb message from thread:thr_c]"), picked("proj_notes")],
+    });
+    target.visibility = "hidden";
+    await h.start("", { input: [picked("proj_notes")] });
+    expect(h.output).not.toHaveBeenCalled();
+    expect(h.requestInteraction).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+  });
+
+  it("does not extend a picker selection to another message from the same thread", () => {
+    const { sources } = parseInput([
+      text("  @thread:thr_b#msg=8"),
+      picked("proj_notes"),
+    ]);
+    expect(sources[0].projectId).toBeUndefined();
+    expect(sources[1].projectId).toBe("proj_notes");
+  });
+
+  it("rechecks the selected project before sending an approved question", async () => {
+    const h = await setup();
+    const target = h.otherProject();
+    await h.start("", { input: [picked("proj_notes")] });
+    h.requestInteraction.mockImplementationOnce(async () => {
+      target.projectId = "proj_elsewhere";
+      return answer();
+    });
+    await h.tool("bb_ask", h.task(), { number: 1, question: "When?" });
+    await tick();
+    expect(h.send).not.toHaveBeenCalled();
+    expect((await h.context(h.task())).question.status).toBe("unavailable");
   });
 
   it("fails closed on invalid references, credentials, other projects and cancellations", async () => {

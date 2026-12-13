@@ -12,6 +12,7 @@ import {
   excerpt,
   literal,
   parseInput,
+  type Source,
   targetThread,
   UserError,
 } from "./context";
@@ -151,10 +152,17 @@ function startTask(
     );
   }
 
-  async function ask(targetId: string, question: string) {
+  async function ask(
+    source: Source & { crossProject: boolean },
+    question: string,
+  ) {
     const { sdk } = bb;
+    const targetId = source.id;
+    const label =
+      `@thread:${targetId}` +
+      (source.crossProject ? " in another BB project" : "");
     const canAsk = async () => {
-      const target = await targetThread(sdk, threadId, targetId);
+      const target = await targetThread(sdk, threadId, source);
       return (
         target.providerId !== id &&
         target.status === "idle" &&
@@ -167,7 +175,7 @@ function startTask(
     if (
       !(await canAsk()) ||
       !(await confirm(
-        `Send this question from ${bot.name} to @thread:${targetId}? This starts an agent turn.`,
+        `Send this question from ${bot.name} to ${label}? This starts an agent turn.`,
         text,
       )) ||
       !(await canAsk()) ||
@@ -224,19 +232,20 @@ function startTask(
       return;
     const answer = excerpt(response.text);
     if (
-      await confirm(
-        `Share this reply from @thread:${targetId} with ${bot.name}?`,
-        answer,
-      )
+      await confirm(`Share this reply from ${label} with ${bot.name}?`, answer)
     )
       return answer;
   }
 
   async function dispatch(): Promise<TaskTools | undefined> {
-    const { message, sources, relayed } = parseInput(turn.input);
+    const { message, sources: references, relayed } = parseInput(turn.input);
     if (sensitive(message, bots))
       throw new UserError("Remove possible credentials before sending.");
-    const excerpts = await contextFor(bb.sdk, threadId, sources);
+    const { sources, excerpts } = await contextFor(
+      bb.sdk,
+      threadId,
+      references,
+    );
     const data = [
       message,
       ...excerpts.map(
@@ -254,7 +263,9 @@ function startTask(
         !(await confirm(
           relayed
             ? `Forward this message from another BB thread and any listed excerpts to ${bot.name} on Grok?`
-            : `Share this task and the listed excerpts with ${bot.name} on Grok?`,
+            : sources.some((s) => s.crossProject)
+              ? `Share this task and text from another BB project with ${bot.name} on Grok?`
+              : `Share this task and the listed excerpts with ${bot.name} on Grok?`,
           data,
         ))
       ) {
@@ -337,7 +348,7 @@ function startTask(
         )
           return false;
         question = { status: "pending" };
-        void ask(source.id, text)
+        void ask(source, text)
           .catch(() => undefined)
           .then((answer) => {
             question = answer

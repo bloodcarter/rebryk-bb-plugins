@@ -5,10 +5,11 @@ and interactive cards in Grok.
 
 ## Share selected context
 
-Mention another thread in the same project, link a specific message or
-include a memory summary by ID. Review the excerpts before sharing. With
-the optional MCP connector, the bot can ask a linked agent one question.
-Approve the question and the return of the answer separately.
+Type `@` in BB to select a thread, even from another project. You can also
+link a specific message or include a memory summary by ID. Review the
+excerpts before sharing. With the optional MCP connector, the bot can ask
+a linked agent one question. Approve the question and the return of the
+answer separately.
 
 ## What you need
 
