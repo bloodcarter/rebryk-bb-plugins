@@ -122,25 +122,32 @@ const memoryList = z.object({
       id: z.string(),
       scope: z.enum(["project", "global"]),
       projectId: z.string().nullable(),
+      name: z.string().optional(),
       summary: z.string(),
+      details: z.string().optional(),
+      tags: z.array(z.string()).optional(),
     }),
   ),
 });
+
+export async function memoriesFor(sdk: Sdk, projectId: string) {
+  const { memories } = await sdk.plugins.callRpc({
+    pluginId: "memory",
+    method: "listMemories",
+    input: null,
+    outputSchema: memoryList,
+  });
+  return memories.filter((m) =>
+    m.scope === "global" ? m.projectId === null : m.projectId === projectId,
+  );
+}
 
 async function readText(
   sdk: Sdk,
   { kind, id, seq, projectId }: Source & { projectId: string },
 ) {
   if (kind === "memory") {
-    const { memories } = await sdk.plugins.callRpc({
-      pluginId: "memory",
-      method: "listMemories",
-      input: null,
-      outputSchema: memoryList,
-    });
-    const memory = memories.find(
-      (m) => m.id === id && (m.scope === "global" || m.projectId === projectId),
-    );
+    const memory = (await memoriesFor(sdk, projectId)).find((m) => m.id === id);
     return excerpt(memory?.summary);
   }
   if (seq === undefined)

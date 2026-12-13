@@ -11,6 +11,13 @@ excerpts before sharing. With the optional MCP connector, the bot can ask
 a linked agent one question. Approve the question and the return of the
 answer separately.
 
+## Optional project tools
+
+Give the connector access to one linked BB project. Grok can search and
+read visible threads and global and project memory without a preview.
+Anyone using that connector gets the same access. Approve each request to
+start a Claude Code or Codex agent in BB. Project tools are off by default.
+
 ## What you need
 
 Use a personal BB server. Everyone with access can see the imported history

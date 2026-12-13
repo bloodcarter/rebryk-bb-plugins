@@ -7,6 +7,7 @@ import {
   useRpc,
   useSidebarThreadDraft,
   type PluginComposerApi,
+  type PluginPendingInteractionProps,
   type PluginRpcResult,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -154,7 +155,58 @@ function BotThread() {
   ) : null;
 }
 
+function StartAgent({
+  interaction,
+  submit,
+  cancel,
+}: PluginPendingInteractionProps) {
+  const [busy, setBusy] = useState(false);
+  const { target, prompt } = interaction.payload as Record<string, string>;
+  function answer(action: () => Promise<void>) {
+    setBusy(true);
+    void action().catch(() => setBusy(false));
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-3 p-3 text-sm">
+      <strong style={{ overflowWrap: "anywhere" }}>{target}</strong>
+      <div
+        className="whitespace-pre-wrap rounded-md border border-border p-2"
+        style={{
+          overflowWrap: "anywhere",
+          maxHeight: "30dvh",
+          overflowY: "auto",
+        }}
+      >
+        {prompt}
+      </div>
+      <div className="text-xs text-muted-foreground">
+        Uses the project's default environment. The agent can edit files,
+        access other data and incur costs. Grok can read its conversation.
+      </div>
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => answer(cancel)}
+          className="cursor-pointer rounded-md border border-border px-3 py-2"
+        >
+          Decline
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => answer(() => submit("allow"))}
+          className="cursor-pointer rounded-md bg-foreground px-3 py-2 text-background"
+        >
+          Start once
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default definePluginApp((app) => {
+  app.slots.pendingInteraction({ id: "start-agent", component: StartAgent });
   app.composer.customize({
     id: "bot-thread",
     scopes: ["new-thread"],

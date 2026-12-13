@@ -26,6 +26,7 @@ const task = z
 export function registerMcp(
   bb: BbPluginApi,
   lookup: (ticket: string) => Promise<TaskTools | undefined> | undefined,
+  registerExtra: (server: McpServer) => void,
 ) {
   const handler = createMcpHandler(
     () => {
@@ -74,6 +75,7 @@ export function registerMcp(
         async ({ task, text }) =>
           result((await lookup(task))?.reply(text) ? "Delivered." : undefined),
       );
+      registerExtra(server);
       return server;
     },
     { legacy: "stateless", maxRequestBodySize: 96 * 1024, onerror: () => {} },

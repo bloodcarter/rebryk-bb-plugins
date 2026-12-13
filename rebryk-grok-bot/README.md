@@ -98,10 +98,8 @@ the JSON out of chats and logs.
   before the agent starts and approve sharing its answer separately. The
   agent keeps its own permissions and can incur costs. Questions cannot be
   recalled. Access ends with the turn or after ten minutes.
-- The connector requires its token and a current reference or task ID.
-  Treat all bots and routines sharing a Grok account as one trust boundary.
-  The connector cannot browse memory, choose arbitrary thread IDs, run
-  commands or read files.
+- By default the connector requires its token and a current reference or
+  task ID. The optional project tools below grant separate read access.
 
 ## Optional MCP connector
 
@@ -116,12 +114,48 @@ the JSON out of chats and logs.
    URLs, screenshots and shell history. Clear the clipboard after use.
 3. In Grok's [MCP settings](https://docs.grok.com/grok-bot/mcp), add a
    remote Streamable HTTP connector with the HTTPS URL above. Set its
-   custom `x-bb-plugin-token` header to the token. The tool list should
-   contain only `bb_context`, `bb_ask` and `bb_reply`. Leave BB's general
-   MCP server disconnected.
+   custom `x-bb-plugin-token` header to the token. The default tools are
+   `bb_context`, `bb_ask` and `bb_reply`. Leave BB's general MCP server
+   disconnected.
 4. To revoke connector access, remove the connector and rotate the token
    with `bb plugin token rebryk-grok-bot --rotate > /dev/null`. Stop any
-   pending turns and turn off `tools` for direct chats.
+   pending turns, clear **BB project tools for Grok** and turn off `tools`
+   for direct chats.
+
+## Optional project tools
+
+After connecting MCP, enter the linked BB thread ID (`thr_…`) in **BB
+project tools for Grok** in plugin settings. This works from the Grok app
+and BB, including between BB turns. Try “Find the release thread in BB and
+summarize the latest reply.” No mention or task ID is required.
+
+**Anyone using this connector can read without a preview.** This includes
+other bots and routines using the same credential. Only enable this if
+you trust them with the visible conversations in this project and with
+global and project memory. The plugin skips common credential patterns.
+It cannot reliably identify private information in text.
+
+- `bb_thread_search` finds threads by title. `bb_thread_read` returns status
+  and recent user and assistant text. Page back with `beforeSeq` or read a
+  full message with `seq`. The tools skip Grok Bot threads, archived and
+  hidden threads, system messages, files and tool calls.
+- `bb_memory_search` searches summaries, names, tags and details.
+  `bb_memory_get` reads one record by ID. Both require BB's Memory plugin.
+- `bb_agent_start` requests a new Claude Code or Codex child thread in the
+  project's default environment. Review the task, model and project in
+  the linked BB thread. **Start once** grants that task the agent's normal
+  tools and `accept-edits` permissions. It can change files, access data
+  beyond this project's conversations and incur costs. Grok can read the
+  child's conversation. Decline or leave the request for five minutes to
+  cancel it. Only one request can wait at a time.
+- `bb_agent_status` takes the returned `requestId`. Once started, use
+  `bb_thread_read` with the child's `threadId` for progress and answers.
+
+Clear the setting to revoke project access. Archiving or deleting the
+linked thread also blocks access. Any plugin settings change or reload
+cancels pending approvals and clears request IDs. Agents already started
+continue until they finish or you stop them in BB. Other projects still
+require individual approval for shared excerpts.
 
 ## Webhook routines
 

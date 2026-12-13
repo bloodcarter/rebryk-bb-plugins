@@ -49,6 +49,7 @@ async function setup(
   bots = config,
   store = new Map<string, unknown>(),
   chats = "",
+  toolsThread = "",
 ) {
   const emit = vi.fn();
   const requestInteraction = vi.fn().mockResolvedValue(answer());
@@ -59,7 +60,7 @@ async function setup(
     projectId: "proj_test",
     status: "idle",
     visibility: "visible",
-    archivedAt: null,
+    archivedAt: null as number | null,
     deletedAt: null,
     providerId: "test",
   };
@@ -73,8 +74,17 @@ async function setup(
   }
   const providerId = "rebryk-grok-bot";
   const list = vi.fn(async ({ threadIds }) => [
-    { ...thread, id: threadIds[0], providerId },
+    {
+      ...thread,
+      id: threadIds?.[0] ?? "thr_b",
+      providerId: threadIds ? providerId : "test",
+    },
   ]);
+  const spawn = vi.fn().mockResolvedValue({ id: "thr_new" });
+  const requestInput = vi.fn().mockResolvedValue({ outcome: "cancelled" });
+  const conversationOutline = vi
+    .fn()
+    .mockResolvedValue({ items: [{ messageSeq: 8 }] });
   const hook = vi.fn();
   const rpc = vi.fn();
   const send = vi
@@ -123,7 +133,7 @@ async function setup(
   const onChange = vi.fn();
   const needsConfiguration = vi.fn();
   const define = vi.fn(() => ({
-    get: async () => ({ bots, chats }),
+    get: async () => ({ bots, chats, toolsThread }),
     onChange,
   }));
   await plugin({
@@ -139,8 +149,18 @@ async function setup(
     rpc: { register: rpc },
     providers: { register },
     http: { route },
+    ui: { requestInput },
     sdk: {
+      projects: {
+        get: async () => ({ name: "Example" }),
+        newThreadExecution: async ({ providerId }: { providerId: string }) => ({
+          providerId,
+          model: "example-model",
+        }),
+      },
       threads: {
+        spawn,
+        conversationOutline,
         get,
         list,
         send,
@@ -248,6 +268,10 @@ async function setup(
     otherProject,
     get,
     send,
+    callRpc,
+    requestInput,
+    spawn,
+    conversationOutline,
     output,
     message,
   };
@@ -267,6 +291,7 @@ describe("Grok Bot", () => {
     expect(h.define).toHaveBeenCalledWith({
       bots: expect.objectContaining({ secret: true }),
       chats: expect.objectContaining({ secret: true }),
+      toolsThread: expect.objectContaining({ type: "string" }),
     });
     const list = await h.bridge.listModels!();
     expect(list.models.map((m) => m.displayName)).toEqual(["Writer", "Reader"]);
@@ -1085,5 +1110,235 @@ describe("Linked Grok Bot chats", () => {
     expect(
       h.post.mock.calls.filter(([, options]) => options.method === "POST"),
     ).toHaveLength(1);
+  });
+});
+
+async function withTools() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const chats = JSON.stringify([direct]);
+  const home = "thr_a";
+  const store = new Map<string, unknown>();
+  const h = await setup(config, store, chats, home);
+  const model = parseChats(chats)[0].model;
+  await h.admit(home, model);
+  const call = async (name: string, args = {}) => {
+    const r = await h.client.callTool({ name, arguments: args });
+    const text = (r.content as { text: string }[])[0].text;
+    if (!r.isError) return JSON.parse(text);
+    expect(text).toBe("Request unavailable.");
+    return null;
+  };
+  return { ...h, store, call };
+}
+
+describe("Optional project tools", () => {
+  it("authorizes each call against the live link, including outside BB turns", async () => {
+    const h = await withTools();
+    expect((await h.client.listTools()).tools).toHaveLength(9);
+    expect(await h.call("bb_thread_search")).toEqual({
+      threads: [{ threadId: "thr_b", title: "", status: "idle" }],
+    });
+    expect(h.list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj_test",
+        includeHidden: false,
+        archived: false,
+      }),
+    );
+    h.list.mockResolvedValueOnce([]);
+    expect(await h.call("bb_memory_search")).toBeNull();
+    expect(h.callRpc).not.toHaveBeenCalled();
+    h.store.clear();
+    expect(await h.call("bb_thread_search")).toBeNull();
+    expect(await h.call("bb_agent_start", { prompt: "test" })).toBeNull();
+    expect(h.requestInput).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+  });
+
+  it("excludes hidden, archived, foreign, credential-bearing and Grok threads", async () => {
+    const h = await withTools();
+    const target = await h.get({ threadId: "thr_b" });
+    const rows = [
+      { ...target, title: "Draft" },
+      { ...target, id: "thr_hidden", visibility: "hidden" },
+      { ...target, id: "thr_old", archivedAt: 2 },
+      { ...target, id: "thr_foreign", projectId: "proj_other" },
+      { ...target, id: "thr_grok", providerId: "rebryk-grok-bot" },
+      { ...target, id: "thr_key", title: direct.key },
+    ];
+    h.list.mockImplementation(async ({ threadIds }) =>
+      threadIds
+        ? [{ ...target, id: "thr_a", providerId: "rebryk-grok-bot" }]
+        : rows,
+    );
+    expect((await h.call("bb_thread_search")).threads).toEqual([
+      { threadId: "thr_b", title: "Draft", status: "idle" },
+    ]);
+    expect(
+      (await h.call("bb_thread_search", { query: "OTHER" })).threads,
+    ).toEqual([]);
+    for (const row of rows.slice(1, 5)) {
+      h.get.mockResolvedValueOnce(row);
+      expect(await h.call("bb_thread_read", { threadId: row.id })).toBeNull();
+    }
+    expect(await h.call("bb_thread_read", { threadId: "thr_a" })).toBeNull();
+    expect(h.conversationOutline).not.toHaveBeenCalled();
+  });
+
+  it("returns only visible message text and checks the full text before paging", async () => {
+    const h = await withTools();
+    const row = {
+      threadId: "thr_b",
+      role: "user",
+      initiator: "user",
+      messageSeq: 1,
+      text: "hello",
+    };
+    const message = {
+      ...row,
+      role: "assistant",
+      messageSeq: 8,
+      text: "z".repeat(11999) + "🌎end",
+    };
+    h.message.mockResolvedValue({
+      before: [
+        row,
+        { ...row, initiator: "agent" },
+        { ...row, initiator: "system" },
+        { ...row, threadId: "thr_other" },
+        { ...row, text: "x".repeat(1400) + key },
+      ],
+      message,
+    });
+    const page = await h.call("bb_thread_read", { threadId: "thr_b" });
+    expect(page.messages).toEqual([
+      { seq: 1, role: "user", text: "hello" },
+      { seq: 8, role: "assistant", text: excerpt(message.text) },
+    ]);
+    const args = { threadId: "thr_b", seq: 8 };
+    const first = (await h.call("bb_thread_read", args)).messages[0];
+    const next = (
+      await h.call("bb_thread_read", { ...args, offset: first.nextOffset })
+    ).messages[0];
+    expect(next.text).toBe("🌎end");
+    expect(first.text + next.text).toBe(message.text);
+    h.message.mockResolvedValueOnce({
+      before: [],
+      message: { ...message, text: message.text + direct.key },
+    });
+    expect(
+      (await h.call("bb_thread_read", { threadId: "thr_b", seq: 8 })).messages,
+    ).toEqual([]);
+    h.message.mockRejectedValueOnce(new Error(key));
+    expect(await h.call("bb_thread_read", { threadId: "thr_b" })).toBeNull();
+  });
+
+  it("searches project and global memory without leaking hidden fields, other projects or secrets", async () => {
+    const h = await withTools();
+    const global = {
+      id: "mem_g",
+      scope: "global",
+      projectId: null,
+      name: "Greeting",
+      summary: "Welcome",
+      details: "Read this",
+      tags: ["tag"],
+      writeReason: "internal",
+    };
+    h.callRpc.mockResolvedValueOnce({
+      memories: [
+        global,
+        { ...global, id: "mem_secret", details: key },
+        { ...global, id: "mem_foreign", scope: "project", projectId: "other" },
+      ],
+    });
+    expect(await h.call("bb_memory_search", { query: "reaD" })).toEqual({
+      memories: [
+        { id: "mem_g", scope: "global", name: "Greeting", summary: "Welcome" },
+      ],
+    });
+    expect(await h.call("bb_memory_get", { id: "mem_2" })).toBeNull();
+    expect((await h.call("bb_memory_get", { id: "mem_1" })).details).toBe(
+      "hidden details",
+    );
+    h.callRpc.mockResolvedValueOnce({
+      memories: [{ ...global, summary: direct.key }],
+    });
+    expect(await h.call("bb_memory_get", { id: "mem_g" })).toBeNull();
+  });
+
+  it("starts a child only after reviewing the exact task in BB", async () => {
+    const h = await withTools();
+    let approve!: (value: unknown) => void;
+    h.requestInput.mockReturnValueOnce(
+      new Promise((r) => {
+        approve = r;
+      }),
+    );
+    const args = { provider: "codex", prompt: "Check the build" };
+    const { requestId } = await h.call("bb_agent_start", args);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.requestInput.mock.calls[0][0]).toMatchObject({
+      threadId: "thr_a",
+      payload: {
+        prompt: args.prompt,
+        target: "Example · codex · example-model",
+      },
+    });
+    expect((await h.call("bb_agent_start", args)).status).toBe("busy");
+    expect(await h.call("bb_agent_status", { requestId })).toEqual({
+      status: "pending",
+    });
+    approve({ outcome: "submitted", value: "allow" });
+    await tick();
+    expect(h.spawn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        parentThreadId: "thr_a",
+        parentNotifications: "off",
+        projectId: "proj_test",
+        providerId: "codex",
+        permissionMode: "accept-edits",
+        environment: { type: "project-default" },
+        model: "example-model",
+        prompt: expect.stringContaining(args.prompt),
+      }),
+    );
+    expect(await h.call("bb_agent_status", { requestId })).toEqual({
+      status: "started",
+      threadId: "thr_new",
+    });
+  });
+
+  it("does not start an agent on cancellation, revocation or a lost binding", async () => {
+    const h = await withTools();
+    const args = { prompt: "Check the build" };
+    expect(await h.call("bb_agent_start", { prompt: direct.key })).toBeNull();
+    expect(h.requestInput).not.toHaveBeenCalled();
+    const { requestId } = await h.call("bb_agent_start", args);
+    await tick();
+    expect(await h.call("bb_agent_status", { requestId })).toEqual({
+      status: "declined",
+    });
+    for (const revoke of [
+      () =>
+        h.onChange.mock.calls[0][0]({
+          bots: config,
+          chats: JSON.stringify([direct]),
+          toolsThread: "thr_a",
+        }),
+      () => h.store.clear(),
+    ]) {
+      let allow!: (value: unknown) => void;
+      h.requestInput.mockReturnValueOnce(
+        new Promise((r) => {
+          allow = r;
+        }),
+      );
+      await h.call("bb_agent_start", args);
+      revoke();
+      allow({ outcome: "submitted", value: "allow" });
+      await tick();
+    }
+    expect(h.spawn).not.toHaveBeenCalled();
   });
 });

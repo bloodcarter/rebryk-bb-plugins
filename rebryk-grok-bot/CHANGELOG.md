@@ -13,3 +13,5 @@ gets a new version. Each version is tagged `rebryk-grok-bot/v<version>`.
 - Select threads with `@` or paste thread and message links across projects.
   Approve excerpts, memory summaries and questions to other agents per task.
   The plugin skips hidden BB reminders.
+- Optionally let Grok search and read project threads and memory over MCP.
+  Review requests to start a new agent in the linked BB thread.

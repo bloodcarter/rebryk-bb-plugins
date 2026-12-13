@@ -18,6 +18,7 @@ import {
 } from "./context";
 import { mirror, parseChats } from "./chat";
 import { registerMcp, type TaskTools } from "./mcp";
+import { projectTools } from "./project-tools";
 
 const id = "rebryk-grok-bot";
 const ttl = 10 * 60_000;
@@ -395,6 +396,13 @@ function startTask(
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    toolsThread: {
+      type: "string",
+      label: "BB project tools for Grok",
+      description:
+        "Optional. Enter a synced BB thread ID to let anyone with the connector read its project's visible threads, project and global memory, and request agent launches for your approval. Clear to revoke.",
+      experimental_schema: z.string().regex(/^(?:thr_[\w-]{1,100})?$/),
+    },
     chats: {
       type: "string",
       secret: true,
@@ -456,7 +464,8 @@ export default async function plugin(bb: BbPluginApi) {
       return [];
     }
   }
-  let bots = configuredBots(await settings.get());
+  const initial = await settings.get();
+  let bots = configuredBots(initial);
   const { kv } = bb.storage;
   const bindings = async () =>
     (await kv.get<Record<string, string>>("threads")) ?? {};
@@ -562,10 +571,35 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   const tickets: Tickets = new Map();
-  registerMcp(bb, (ticket) => tickets.get(ticket));
+  function connectTools(home?: string) {
+    if (!home) return;
+    return projectTools(
+      bb,
+      home,
+      async () => {
+        const saved = await bindings();
+        const bot = bots.find((b) => "chat" in b && saved[b.model] === home);
+        if (!bot || !("chat" in bot)) return;
+        const thread = await currentThread(home);
+        if (thread?.id === home && thread.projectId === bot.chat.projectId)
+          return thread.projectId;
+      },
+      (text) => sensitive(text, credentials) || /ref-[a-f0-9-]{36}/i.test(text),
+    );
+  }
+  let tools = connectTools(initial.toolsThread);
+  bb.onDispose(() => tools?.dispose());
+  registerMcp(
+    bb,
+    (ticket) => tickets.get(ticket),
+    (server) => tools?.register(server),
+  );
   let changed: (() => void) | undefined;
   settings.onChange((next) => {
+    // A secret change can replace the account behind a live approval.
+    tools?.dispose();
     bots = configuredBots(next);
+    tools = connectTools(next.toolsThread);
     changed?.();
   });
 
