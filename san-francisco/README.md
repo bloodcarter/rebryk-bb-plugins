@@ -136,5 +136,7 @@ plugins. The others:
   cleanup of archived threads, worktrees, and caches.
 - [Resource Monitor](../resource-monitor): live CPU, RAM, and GPU bars for the
   BB server in the sidebar, with the numbers on hover.
+- [Grok Bot](../rebryk-grok-bot) lets you choose your own bot in BB and
+  share selected messages and memory summaries with it.
 - [Pool Usage](../pool-usage): how much of each provider's capacity is in use
   and when it frees up, in the sidebar footer.

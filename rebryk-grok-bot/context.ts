@@ -1,0 +1,193 @@
+import type {
+  BbPluginApi,
+  experimental_PluginServerBridgeTurnStartParams as Turn,
+} from "@get-bb/plugin-sdk";
+import { z } from "zod";
+
+export class UserError extends Error {}
+
+export interface Source {
+  kind: "thread" | "memory";
+  id: string;
+  seq?: number;
+}
+
+const invalid = () =>
+  new UserError(
+    "Check the references. Use a thread, a message or a memory ID.",
+  );
+
+// Replace picker labels first. The label can be arbitrary text, including
+// references of its own. Only the structured resource identifies a thread.
+export function parseInput(input: Turn["input"]) {
+  const parts: string[] = [];
+  let relayed = false;
+  for (const part of input) {
+    if (part.visibility === "agent-only") continue;
+    if (part.type !== "text")
+      throw new UserError("Grok Bot accepts text only.");
+    // BB prepends a sender line to agent messages. Never send that ID to Grok.
+    let text = part.text.replace(
+      /^\[bb message from thread:thr_[\w-]+\]\s*/i,
+      "",
+    );
+    if (text !== part.text) relayed = true;
+    let boundary = text.length;
+    for (const { start, end, resource } of [...part.mentions].sort(
+      (a, b) => b.start - a.start,
+    )) {
+      if (
+        resource.kind !== "thread" ||
+        !/^thr_[\w-]+$/.test(resource.threadId) ||
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        start >= end ||
+        end > boundary
+      )
+        throw invalid();
+      const seq = text.slice(start, end).match(/#msg=(\d+)$/)?.[0] ?? "";
+      text =
+        text.slice(0, start) +
+        "@thread:" +
+        resource.threadId +
+        seq +
+        text.slice(end);
+      boundary = start;
+    }
+    parts.push(text);
+  }
+  const prompt = parts.join("\n").trim();
+  if (!prompt || prompt.length > 8000)
+    throw new UserError("Send 1–8,000 characters.");
+  const sources: Source[] = [];
+  const message = prompt.replace(
+    /@thread:(thr_[\w-]+)(?:#msg=(\d+))?(?![\w#-]|\.\d)|@memory:(mem_[\w-]+)/g,
+    (_, thread: string, number: string, memory: string) => {
+      if (sources.length >= 4)
+        throw new UserError("Share at most four references per task.");
+      const seq = number === undefined ? undefined : Number(number);
+      if (seq !== undefined && (!Number.isSafeInteger(seq) || seq < 1))
+        throw invalid();
+      sources.push(
+        memory
+          ? { kind: "memory", id: memory }
+          : { kind: "thread", id: thread, seq },
+      );
+      return `[${sources.length}]`;
+    },
+  );
+  if (/@(?:thread|memory):|]\s*#msg=/.test(message)) throw invalid();
+  return { message, sources, relayed };
+}
+
+type Sdk = BbPluginApi["sdk"];
+
+export async function targetThread(
+  sdk: Sdk,
+  sourceId: string,
+  threadId: string,
+) {
+  const source = await sdk.threads.get({ threadId: sourceId });
+  const target = await sdk.threads.get({ threadId });
+  if (
+    threadId === sourceId ||
+    target.id !== threadId ||
+    target.projectId !== source.projectId ||
+    target.visibility !== "visible" ||
+    target.archivedAt !== null ||
+    target.deletedAt !== null
+  ) {
+    throw new UserError(
+      "Choose another visible, unarchived thread in this project.",
+    );
+  }
+  return target;
+}
+
+const memoryList = z.object({
+  memories: z.array(
+    z.object({
+      id: z.string(),
+      scope: z.enum(["project", "global"]),
+      projectId: z.string().nullable(),
+      summary: z.string(),
+    }),
+  ),
+});
+
+async function readSource(
+  sdk: Sdk,
+  sourceId: string,
+  { kind, id, seq }: Source,
+) {
+  if (kind === "memory") {
+    const { projectId } = await sdk.threads.get({ threadId: sourceId });
+    const { memories } = await sdk.plugins.callRpc({
+      pluginId: "memory",
+      method: "listMemories",
+      input: null,
+      outputSchema: memoryList,
+    });
+    return memories.find(
+      (m) => m.id === id && (m.scope === "global" || m.projectId === projectId),
+    )?.summary;
+  }
+  await targetThread(sdk, sourceId, id);
+  if (seq === undefined)
+    return (await sdk.threads.output({ threadId: id })).output;
+  const { message } = await sdk.threads.message({
+    threadId: id,
+    seq,
+    before: 0,
+    after: 0,
+  });
+  if (
+    message.threadId === id &&
+    message.messageSeq === seq &&
+    (message.role === "assistant" || message.initiator === "user")
+  )
+    return message.text;
+}
+
+export function excerpt(text: string | null | undefined) {
+  if (!text?.trim())
+    throw new UserError("No shareable text found for this reference.");
+  return text.length > 1200
+    ? text.slice(0, 1200).replace(/[\ud800-\udbff]$/, "") + "…"
+    : text;
+}
+
+export async function contextFor(
+  sdk: Sdk,
+  threadId: string,
+  sources: Source[],
+) {
+  return Promise.all(
+    sources.map(async (source, i) => ({
+      number: i + 1,
+      kind: source.kind,
+      text: excerpt(await readSource(sdk, threadId, source)),
+    })),
+  );
+}
+
+// Render untrusted text literally, including BB embeds and Markdown images.
+export function literal(text: string, preview = false) {
+  // Let BB wrap ordinary prose on narrow screens. Only generated number
+  // markers can contain brackets. Anything resembling markup stays inert.
+  const prose = text.replace(/\[[1-4]\]/g, "");
+  if (
+    /^[\p{L}\p{N}\p{M}\p{Extended_Pictographic} \n.,!?"'’“”–—()-]+$/u.test(
+      prose,
+    ) &&
+    !text.includes("](")
+  ) {
+    return preview ? text.replace(/^/gm, "> ") : text;
+  }
+  const runs = text.match(/`+/g) ?? [];
+  const fence = "`".repeat(
+    runs.reduce((n, run) => Math.max(n, run.length + 1), 3),
+  );
+  return `${fence}text\n${text}\n${fence}`;
+}

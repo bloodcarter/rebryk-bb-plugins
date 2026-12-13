@@ -68,6 +68,8 @@ others:
   threads, worktrees, and caches.
 - **Resource Monitor**: live CPU, RAM, and GPU bars for the BB server in the
   sidebar, with the numbers on hover.
+- **Grok Bot** lets you choose your own bot in BB and share selected
+  messages and memory summaries with it.
 - **Pool Usage**: how much of each provider's capacity is in use and when it
   frees up, in the sidebar footer.
 

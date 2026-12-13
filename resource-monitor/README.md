@@ -183,5 +183,7 @@ plugins. The others:
   of archived threads, worktrees, and caches.
 - [San Francisco](../san-francisco): a quiet macOS-style theme after the Aside
   browser, with your pick of the eight macOS accent colors.
+- [Grok Bot](../rebryk-grok-bot) lets you choose your own bot in BB and
+  share selected messages and memory summaries with it.
 - [Pool Usage](../pool-usage): how much of each provider's capacity is in use
   and when it frees up, in the sidebar footer.

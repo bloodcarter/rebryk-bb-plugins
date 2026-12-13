@@ -17,6 +17,7 @@ bb plugin install auto-update@sf-plugins
 bb plugin install storage-cleaner@sf-plugins
 bb plugin install resource-monitor@sf-plugins
 bb plugin install san-francisco@sf-plugins
+bb plugin install rebryk-grok-bot@sf-plugins
 bb plugin install pool-usage@sf-plugins
 bb plugin install slack@sf-plugins
 bb plugin install voice-input@sf-plugins
@@ -28,9 +29,9 @@ updates a plugin on its own. The catalog tracks `main`, so
 
 ## Plugins
 
-All ten suit any BB setup, except that Annotate needs the desktop app and
-Storage Cleaner needs macOS. With Account Pooler, Pool Usage counts every
-pooled account.
+Annotate needs the desktop app and Storage Cleaner needs macOS. Grok Bot
+needs a personal webhook routine and an HTTPS endpoint. With Account Pooler,
+Pool Usage counts every pooled account.
 
 ### [Superhuman](./superhuman)
 
@@ -101,6 +102,12 @@ runs at a lower priority, moves to the efficiency cores under load, and
 A quiet macOS-style theme after the Aside browser: the content as a white card
 on the gray window frame, the system font, a round send button, settings laid
 out like a document, and your pick of the eight macOS accent colors.
+
+### [Grok Bot](./rebryk-grok-bot)
+
+Choose a personal Grok Bot in BB's model picker. Send a task and receive
+the reply in the same thread. Approve individual thread excerpts, memory
+summaries and questions to linked agents.
 
 ### [Pool Usage](./pool-usage)
 

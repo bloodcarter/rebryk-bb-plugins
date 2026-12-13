@@ -67,6 +67,8 @@ The others:
   threads, worktrees, and caches.
 - **San Francisco**: a quiet macOS-style theme after the Aside browser, with
   your pick of the eight macOS accent colors.
+- **Grok Bot** lets you choose your own bot in BB and share selected
+  messages and memory summaries with it.
 - **Pool Usage**: how much of each provider's capacity is in use and when it
   frees up, in the sidebar footer.
 
