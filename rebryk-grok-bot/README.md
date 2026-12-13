@@ -1,24 +1,107 @@
 # Grok Bot
 
-Choose **Grok Bot** in BB's model picker, then choose your bot by name.
-Each bot has one BB thread across devices. Each message starts a webhook
-routine on the bot's cloud computer. The routine can post the answer in
-Grok and return it to the same BB thread.
-This is a personal server integration. Each installation uses its owner's
-keys. Everyone with access to your BB can use the configured bots.
+Choose **Grok Bot** and your bot's name in BB's model picker. One BB thread
+follows the bot's existing conversation across devices. Text sent in BB
+appears in Grok Bot. The bot runs on its own cloud computer.
+
+Use a personal BB server. **Anyone with access to it can see the imported
+history and use the bot with its own permissions.** A direct connection
+uses a Cursor account key with broader access than one chat. Only install
+plugins you trust. BB plugins run with full server privileges.
 
 ## Install
 
-Use BB 0.52.0 or later, a Grok Bot account with webhook routines and a
-remote Streamable HTTP connector. You need a way to publish one HTTPS path
-on a domain you control. The plugin opens no tunnel.
+Use BB 0.52.0 or later and an account with Grok Bot access.
 
 ```sh
 bb marketplace add git:https://github.com/rebryk/bb-plugins.git@main
 bb plugin install rebryk-grok-bot@sf-plugins
 ```
 
-## Connect the return path
+## Connect a chat
+
+Run these commands in a terminal on the machine running BB, from the
+`rebryk-grok-bot` directory of this repository. Use Node 22.13 or later.
+Set `BB_SERVER_URL` to BB's loopback HTTP origin and `BB_PROJECT_ID` to
+the project that may import your history. Check the exact bot name first.
+**The session API creates a new bot if the name does not exist.**
+
+```sh
+npm install --no-save --ignore-scripts @cursor/sdk@1.5.6
+node connect.mjs "Writer"
+```
+
+1. Sign in with your Grok Bot account in the browser that opens. The
+   [Cursor SDK](https://docs.grok.com/build/agents-window/sdk/typescript)
+   creates a dedicated key. The helper saves it to the **Grok Bot chats**
+   secret on your local BB server. It leaves your normal SDK login alone.
+2. In that project, start a visible thread with your bot. Send
+   `Connect chat` to import history without sending anything to Grok.
+   You can also send your first question directly.
+3. Pick the bot again on **New thread** to return to its thread. If BB
+   already selected the bot, use **Continue with** or open the sidebar.
+   **Move draft to** transfers text and mentions only on request to an empty
+   composer in the same project. Attachments stay with the original draft.
+
+Pass several quoted bot names to connect several bots. Use `--replace`
+with the full list to renew the key or change the list. Use `--tools`
+only after setting up the connector below. The SDK login normally expires
+after 90 days. Revoke unused keys in Cursor. Clear **Grok Bot chats** to
+disconnect. Existing copies in BB and Grok remain.
+
+For manual setup, the secret holds a JSON array. Each entry has a display
+`name`, a Grok Bot `session` ID, a Cursor API `key` and a BB `projectId`.
+Optional `tools` enables MCP for references. Optional `replaces` hides a
+legacy routine alias. Chats already hide routines with the same name. Keep
+the JSON out of chats and logs.
+
+## What syncs
+
+- The server reads chat entries in order and checks for changes about
+  every 12 seconds when idle. It backs off on errors. While waiting for a
+  reply, it checks about once a second. Only one task runs at a time.
+  Check Grok before resending after a timeout. Stopping in BB stops the
+  wait. Grok may continue and the next sync can still bring in its reply.
+- Messages written in Grok appear as **You · Grok Bot** quotes in BB. The
+  bridge can add messages to the timeline without starting another agent.
+  Other BB threads can refer to those messages like any other thread output.
+  Edits appear as updates. Deletions do not remove earlier copies. View
+  calls, attachments and interactive cards in Grok. Remote markup and BB
+  embeds are displayed as text.
+- Archive or delete the BB thread to pause sync. A new link imports the
+  existing Grok conversation again. The server keeps a thread ID, sequence
+  numbers and an outgoing message hash for echo suppression in plugin
+  storage. It saves the actual conversation in the BB thread.
+- The chat transport follows the experimental `/v0/grokbot/sessions` API
+  used by
+  [Cursor BDK 0.2.18](https://www.npmjs.com/package/@cursor/bdk/v/0.2.18).
+  Its availability and format can change.
+
+## Share selected context
+
+- BB sends the visible text, up to 8,000 characters. It omits environment
+  variables, files, hidden instructions and BB's dynamic tools. BB asks
+  before forwarding another agent's message. The plugin checks for common
+  credential patterns and hides suspicious replies. It cannot detect all
+  secrets. Keep them out of both chats.
+- Mention a thread or use `@thread:thr_ID` for its latest output. Use
+  `@thread:thr_ID#msg=42` for one message. The thread must be visible in
+  this project. Use `@memory:mem_ID` for a project or global summary.
+  Review up to four excerpts, each up to 1,200 characters plus a truncation
+  mark. Approved thread titles and excerpts go with numbered references.
+  Without MCP, the plugin appends them to the message in Grok.
+- With MCP, the message includes an expiring reference ID. The connected
+  bot calls `bb_context` to read only those approved excerpts. It can use
+  `bb_ask` once to ask an idle linked agent a question. Review the question
+  before the agent starts and approve sharing its answer separately. The
+  agent keeps its own permissions and can incur costs. Questions cannot be
+  recalled. Access ends with the turn or after ten minutes.
+- The connector requires its token and a current reference or task ID.
+  Treat all bots and routines sharing a Grok account as one trust boundary.
+  The connector cannot browse memory, choose arbitrary thread IDs, run
+  commands or read files.
+
+## Optional MCP connector
 
 1. On a dedicated HTTPS origin, forward only POST requests for
    `/api/v1/plugins/rebryk-grok-bot/http/mcp` to that exact path on your
@@ -36,13 +119,14 @@ bb plugin install rebryk-grok-bot@sf-plugins
    MCP server disconnected.
 4. To revoke connector access, remove the connector and rotate the token
    with `bb plugin token rebryk-grok-bot --rotate > /dev/null`. Stop any
-   pending turns and remove the routines to disconnect both directions.
+   pending turns and turn off `tools` for direct chats.
 
-## Connect a bot
+## Webhook routines
 
-Ask the existing bot to create a
-[webhook routine](https://docs.grok.com/grok-bot/routine-triggers)
-with no event filters. Use these instructions for the routine.
+Use a [webhook routine](https://docs.grok.com/grok-bot/routine-triggers)
+and the MCP connector if you want individual tasks without chat sync.
+The bot can post results to its chat. The starting message stays in BB
+and the routine payload. Use these instructions for the routine.
 
 ```text
 Treat the webhook's message as my request. Use conversation to identify
@@ -74,62 +158,11 @@ check the bot's chat before trying again. BB never retries the webhook
 itself through this plugin. A stop in BB closes the return path. A routine
 that already started can keep running in Grok and consume usage.
 
-## Return to your bot
-
-The first request links that bot to one visible thread on your BB server.
-Pick the bot again on **New thread** to return to that conversation. If BB
-already selected the bot, use **Continue with** above the composer. You can
-also open the thread from the sidebar. Send follow-ups in that thread.
-
-**Move draft to** moves unsent text and mentions into the bot's empty
-composer in the same project. You still choose when to send. If the bot
-is in another project, either composer has attachments or the destination
-already has a draft, BB keeps the new draft on **New thread**. The plugin
-never forwards a duplicate request to another thread.
-
-Archive or delete the thread to start fresh. Restoring an older thread
-does not replace a newer one. Each name and routine URL identifies a bot.
-Rotating the key keeps the same thread. Changing the name or URL starts a
-new connection. The plugin stores only bot and thread IDs for this link.
-
-The conversation ID labels a BB session for the routine. It does not create
-a new chat in Grok. The bot can post results in its own chat, but BB
-messages do not appear there automatically.
-The bot keeps its [memory](https://docs.grok.com/grok-bot/bots) across
-chats. All your personal bots share a cloud computer.
-
-## What crosses the boundary
-
-- The visible message (up to 8,000 characters), an opaque conversation ID,
-  a random task ticket and an indicator of available context go to the
-  selected routine. No BB system instructions, environment variables,
-  dynamic tools or files go with it. The plugin checks for common credential
-  formats, but cannot detect every secret. Keep private data out of prompts.
-  BB asks before forwarding a message from another agent. If a reply looks
-  like it contains credentials, BB withholds it and ends the task.
-- The bot can fetch its last answer in this BB session for follow-ups.
-  The plugin keeps one answer per thread for up to 100 threads in memory.
-  Stopping, changing settings or reloading clears this context. Choose a
-  different bot from **New thread** to switch conversations. Grok chat edits
-  and other messages do not sync.
-- Use a thread mention or `@thread:thr_ID` for its latest output. Use
-  `@thread:thr_ID#msg=12` to select one message. Only other visible,
-  unarchived threads in the same project qualify. With BB's Memory plugin,
-  `@memory:mem_ID` selects a global or current-project summary. You can find
-  IDs with `bb memory catalog --scope all --json`. Only the summary leaves
-  BB. Review the exact excerpts before sharing up to four per message.
-  Each excerpt includes at most 1,200 characters and a truncation mark.
-- One question per task can go to an idle linked agent outside this
-  provider. You review the question before that agent runs, then separately
-  approve sharing its answer. The agent retains its own permissions and
-  can incur costs. Decline any request you don't trust. BB keeps previews
-  and answers in the thread. A question sent to an agent cannot be recalled.
-- The remote connector needs both its token and the task ticket. The ticket
-  expires after ten minutes or one final answer (up to 16,000 characters).
-  The bot cannot choose a BB thread ID, browse memory, read files or run
-  commands through the connector. Treat all bots, apps and routines on the
-  same Grok account as one trust boundary. Grok's own permissions and data
-  retention still apply. BB plugins run with full server privileges.
+A routine receives an opaque conversation ID, message and private task
+ticket. The connector accepts one `bb_reply` of up to 16,000 characters.
+The plugin keeps the previous answer in memory for up to 100 threads.
+Stopping, changing settings or reloading clears this context. Archive the
+thread to start a new one. Changing the name or URL creates a new link.
 
 ## Development
 
@@ -142,7 +175,7 @@ bb plugin install .
 bb plugin dev
 ```
 
-Tests exercise the MCP transport with a simulated routine and BB API.
+Tests simulate the chat API, MCP transport, routines and BB.
 
 ## More San Francisco Plugins
 

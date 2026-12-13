@@ -18,8 +18,10 @@ function result(text?: string) {
 
 const task = z
   .string()
-  .regex(/^[0-9a-f]{64}$/)
-  .describe("Private task ticket from this webhook");
+  .regex(/^(?:[0-9a-f]{64}|ref-[a-f0-9-]{36})$/)
+  .describe(
+    "The reference ID on this message or private ticket from the webhook",
+  );
 
 export function registerMcp(
   bb: BbPluginApi,
@@ -63,7 +65,7 @@ export function registerMcp(
         "bb_reply",
         {
           description:
-            "Finish this task once with a plain text answer. Never include the task ticket.",
+            "For webhook tasks only. Finish once with a plain text answer. Never include the task ticket.",
           inputSchema: z.strictObject({
             task,
             text: z.string().trim().min(1).max(16000),

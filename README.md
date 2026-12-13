@@ -30,8 +30,8 @@ updates a plugin on its own. The catalog tracks `main`, so
 ## Plugins
 
 Annotate needs the desktop app and Storage Cleaner needs macOS. Grok Bot
-needs a personal webhook routine and an HTTPS endpoint. With Account Pooler,
-Pool Usage counts every pooled account.
+uses your own Cursor login for chat sync. With Account Pooler, Pool Usage
+counts every pooled account.
 
 ### [Superhuman](./superhuman)
 
@@ -105,9 +105,9 @@ out like a document, and your pick of the eight macOS accent colors.
 
 ### [Grok Bot](./rebryk-grok-bot)
 
-Choose a personal Grok Bot in BB's model picker. Each bot keeps one BB
-thread across devices. Approve individual thread excerpts, memory
-summaries and questions to linked agents.
+Choose your Grok Bot by name and sync its chat with one BB thread across
+devices. Approve selected thread excerpts, memory summaries and questions
+to linked agents.
 
 ### [Pool Usage](./pool-usage)
 

@@ -19,7 +19,7 @@
   },
   "bb": {
     "name": "Grok Bot",
-    "description": "Choose a personal Grok Bot in BB and return to the same thread each time. Share selected messages and memory summaries per task.",
+    "description": "Choose your Grok Bot by name and sync its chat with one BB thread across devices. Share selected messages and memory summaries.",
     "branding": {
       "icon": "./assets/icon.svg"
     },

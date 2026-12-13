@@ -1,22 +1,21 @@
-Pick a personal Grok Bot in BB's model picker. Each bot keeps one thread
-across devices. Return to it from **New thread** or the sidebar. Archive
-the thread to start fresh. The bot runs on its cloud computer and can show
-the reply in Grok too. Later edits in Grok do not sync to BB.
+Choose a personal Grok Bot by name in BB's model picker. Each bot keeps one
+BB thread across devices. Import its history and send text to its existing
+Grok chat. New messages from Grok appear automatically. View calls, files
+and interactive cards in Grok.
 
 ## Share selected context
 
-Mention another thread in the same project to share its latest answer, link
-a specific message or include a memory summary by ID. Review the excerpts
-in BB before sharing. The bot can ask one linked agent a question with your
-approval. You decide separately whether to share the answer.
+Mention another thread in the same project, link a specific message or
+include a memory summary by ID. Review the excerpts before sharing. With
+the optional MCP connector, the bot can ask a linked agent one question.
+Approve the question and the return of the answer separately.
 
 ## What you need
 
-Use a personal BB server, your own Grok Bot webhook routine and a remote
-MCP connector with a dedicated HTTPS path to this plugin. Everyone using
-that server can send tasks to its configured bots. Your message goes to
-Grok. Keep secrets out of prompts and check each preview. The bot can
-retrieve its previous reply for follow-ups. A task expires after ten minutes.
+Use a personal BB server. Everyone with access can see the imported history
+and use your bot. Chat sync uses your own Cursor account key and an
+experimental API. Webhook routines with a remote MCP connector also work
+for individual tasks without history sync.
 
 [Connect a bot and check permissions](https://github.com/rebryk/bb-plugins/tree/main/rebryk-grok-bot#readme)
 

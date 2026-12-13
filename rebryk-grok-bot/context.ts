@@ -31,7 +31,8 @@ export function parseInput(input: Turn["input"]) {
       /^\[bb message from thread:thr_[\w-]+\]\s*/i,
       "",
     );
-    if (text !== part.text) relayed = true;
+    if (text !== part.text || /\[bb message from thread:/i.test(text))
+      relayed = true;
     let boundary = text.length;
     for (const { start, end, resource } of [...part.mentions].sort(
       (a, b) => b.start - a.start,
@@ -129,13 +130,18 @@ async function readSource(
       input: null,
       outputSchema: memoryList,
     });
-    return memories.find(
+    const memory = memories.find(
       (m) => m.id === id && (m.scope === "global" || m.projectId === projectId),
-    )?.summary;
+    );
+    return { text: excerpt(memory?.summary) };
   }
-  await targetThread(sdk, sourceId, id);
+  const target = await targetThread(sdk, sourceId, id);
+  const title = target.title?.replace(/\s+/g, " ").slice(0, 120) || undefined;
   if (seq === undefined)
-    return (await sdk.threads.output({ threadId: id })).output;
+    return {
+      title,
+      text: excerpt((await sdk.threads.output({ threadId: id })).output),
+    };
   const { message } = await sdk.threads.message({
     threadId: id,
     seq,
@@ -147,7 +153,8 @@ async function readSource(
     message.messageSeq === seq &&
     (message.role === "assistant" || message.initiator === "user")
   )
-    return message.text;
+    return { title, text: excerpt(message.text) };
+  throw invalid();
 }
 
 export function excerpt(text: string | null | undefined) {
@@ -167,7 +174,7 @@ export async function contextFor(
     sources.map(async (source, i) => ({
       number: i + 1,
       kind: source.kind,
-      text: excerpt(await readSource(sdk, threadId, source)),
+      ...(await readSource(sdk, threadId, source)),
     })),
   );
 }

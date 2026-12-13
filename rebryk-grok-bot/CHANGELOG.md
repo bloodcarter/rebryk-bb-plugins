@@ -8,5 +8,7 @@ gets a new version. Each version is tagged `rebryk-grok-bot/v<version>`.
 - First release. Choose a Grok Bot in the model picker and return to its
   thread across devices. Move a draft within the same project or archive
   the thread to start fresh.
+- Sync chat history and new text in both directions with a dedicated
+  Cursor login. Use webhook routines for individual tasks.
 - Approve selected thread excerpts, memory summaries and questions to other
   agents per task.

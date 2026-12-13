@@ -8,6 +8,7 @@ import type {
   experimental_PluginServerBridgeTurnStartParams as Turn,
 } from "@get-bb/plugin-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseChats } from "./chat";
 import { excerpt, parseInput } from "./context";
 import plugin, { parseBots } from "./server";
 
@@ -29,14 +30,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function setup(bots = config, store = new Map<string, unknown>()) {
+async function setup(
+  bots = config,
+  store = new Map<string, unknown>(),
+  chats = "",
+) {
   const emit = vi.fn();
   const requestInteraction = vi.fn().mockResolvedValue(answer());
   const modelsChanged = vi.fn();
   const post = vi.fn().mockImplementation(async () => new Response("ignored"));
   vi.stubGlobal("fetch", post);
   const thread = {
-    projectId: "local",
+    projectId: "proj_test",
     status: "idle",
     visibility: "visible",
     archivedAt: null,
@@ -84,7 +89,7 @@ async function setup(bots = config, store = new Map<string, unknown>()) {
       {
         id: "mem_1",
         scope: "project",
-        projectId: "local",
+        projectId: "proj_test",
         summary: "short",
         details: "hidden details",
       },
@@ -96,7 +101,7 @@ async function setup(bots = config, store = new Map<string, unknown>()) {
   const onChange = vi.fn();
   const needsConfiguration = vi.fn();
   const define = vi.fn(() => ({
-    get: async () => ({ bots }),
+    get: async () => ({ bots, chats }),
     onChange,
   }));
   await plugin({
@@ -118,6 +123,7 @@ async function setup(bots = config, store = new Map<string, unknown>()) {
         list,
         send,
         wait: vi.fn(),
+        events: { wait: vi.fn().mockResolvedValue({ type: "turn/started" }) },
         message,
         output,
         defaultExecutionOptions: async () => ({ model: writer.model }),
@@ -157,7 +163,12 @@ async function setup(bots = config, store = new Map<string, unknown>()) {
   const body = (index: number) => JSON.parse(post.mock.calls[index][1].body);
   const task = (index = 0) => body(index).task as string;
   const { botThread } = rpc.mock.calls[0][1];
-  const admit = (threadId: string, model = writer.model, overrides = {}) =>
+  const admit = (
+    threadId: string,
+    model = writer.model,
+    overrides = {},
+    initiator = "user",
+  ) =>
     hook.mock.calls[0][1]({
       thread: {
         ...thread,
@@ -167,6 +178,8 @@ async function setup(bots = config, store = new Map<string, unknown>()) {
         ...overrides,
       },
       requestedExecution: { providerId, model },
+      initiator,
+      senderThreadId: null,
     });
   async function start(prompt: string, overrides: Partial<Turn> = {}) {
     const turn = {
@@ -230,6 +243,7 @@ describe("Grok Bot", () => {
     expect(h.provider.experimental_placement).toBe("server");
     expect(h.define).toHaveBeenCalledWith({
       bots: expect.objectContaining({ secret: true }),
+      chats: expect.objectContaining({ secret: true }),
     });
     const list = await h.bridge.listModels!();
     expect(list.models.map((m) => m.displayName)).toEqual(["Writer", "Reader"]);
@@ -295,7 +309,7 @@ describe("Grok Bot", () => {
     const next = await setup(`Writer ${url} new-test-key-12345`, store);
     expect(await next.botThread(writer.model)).toEqual({
       threadId: "thr_a",
-      projectId: "local",
+      projectId: "proj_test",
       name: "Writer",
       onlyBot: true,
     });
@@ -644,5 +658,304 @@ describe("Grok Bot", () => {
     expect(JSON.stringify(h.emit.mock.calls)).not.toContain(url);
     expect((await h.tool("bb_context", h.task())).isError).toBe(true);
     expect(h.post).toHaveBeenCalledTimes(2);
+  });
+});
+
+const direct = {
+  name: "My Bot",
+  key: "dedicated-test-credential",
+  projectId: "proj_test",
+  session: "abcdefgh",
+  replaces: "Writer",
+  tools: true,
+};
+const base = "https://api.cursor.com/v0/grokbot/sessions/abcdefgh";
+const userEntry = (seq: number, text: string) => ({
+  seq: String(seq),
+  updatedSeq: String(seq),
+  kind: "message",
+  role: "user",
+  text,
+});
+const replyEntry = (seq: number, text?: string) => ({
+  seq: String(seq),
+  updatedSeq: String(seq),
+  kind: "send-message",
+  text,
+});
+function transcript(entries: object[] = [], tail = 0, idle = true) {
+  return Response.json({
+    entries,
+    latestUpdatedSeq: String(tail),
+    turn: { idle, inFlight: !idle, queued: 0 },
+  });
+}
+function receipt(_: string, { body }: { body: string }) {
+  return Response.json({
+    messageId: JSON.parse(body).messageId,
+    delivery: "accepted_temporal",
+  });
+}
+
+async function withChat(store = new Map<string, unknown>(), options = direct) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const h = await setup(config, store, JSON.stringify([options]));
+  const models = (await h.bridge.listModels!()).models;
+  const model = models[0].id;
+  const sendChat = (s: string) =>
+    h.start(s, {
+      providerThreadId: model + ".session",
+      options: {
+        model,
+        permissionMode: "accept-edits",
+        permissionEscalation: "ask",
+      } as Turn["options"],
+    });
+  const messages = () =>
+    h.emit.mock.calls
+      .flatMap(([, batch]) => batch)
+      .filter((item) => item.kind === "item.textClose")
+      .map((item) => item.text);
+  return { ...h, model, models, sendChat, messages };
+}
+
+describe("Linked Grok Bot chats", () => {
+  it("restricts initial import by author, project and session", async () => {
+    const h = await withChat();
+    expect(h.models.map((m) => m.displayName)).toEqual(["My Bot", "Reader"]);
+    expect(JSON.stringify(h.models)).not.toContain(direct.key);
+    expect(JSON.stringify(h.models)).not.toContain(direct.session);
+    expect(
+      await h.admit("thr_a", h.model, { projectId: "proj_other" }),
+    ).toMatchObject({ action: "reject" });
+    expect(await h.admit("thr_a", h.model, {}, "agent")).toMatchObject({
+      action: "reject",
+    });
+    expect(await h.admit("thr_a", h.model, {}, "system")).toMatchObject({
+      action: "reject",
+    });
+    expect(h.post).not.toHaveBeenCalled();
+    await h.admit("thr_a", h.model);
+    for (const author of ["system", "mixed"]) {
+      expect(
+        await h.admit("thr_a", h.model, { status: "idle" }, author),
+      ).toMatchObject({ action: "reject" });
+    }
+    for (const batch of [
+      [direct, direct],
+      [{ ...direct, session: "../bad" }],
+      [{ ...direct, key: "bad\nheader" }],
+      [{ ...direct, url: "https://other" }],
+    ]) {
+      expect(() => parseChats(JSON.stringify(batch))).toThrow();
+    }
+  });
+
+  it("imports in conversation order, ignores internals and resumes from the last change", async () => {
+    const store = new Map<string, unknown>();
+    const h = await withChat(store);
+    h.post
+      .mockResolvedValueOnce(
+        transcript(
+          [
+            replyEntry(2, "answer"),
+            { ...replyEntry(3), kind: "event", text: "internal" },
+          ],
+          7,
+        ),
+      )
+      .mockResolvedValueOnce(
+        transcript(
+          [
+            { ...userEntry(1, "from app"), updatedSeq: "4" },
+            replyEntry(5),
+            replyEntry(6, direct.key),
+            replyEntry(7, "```ui\nFile('hidden')\n```"),
+          ],
+          7,
+        ),
+      );
+    await h.sendChat("Connect chat");
+    expect(h.post.mock.calls.map(([path]) => path)).toEqual([
+      base + "/entries?afterUpdatedSeq=0",
+      base + "/entries?afterUpdatedSeq=3",
+    ]);
+    expect(h.messages()).toEqual([
+      "**You · Grok Bot**\n\n> from app",
+      "answer",
+      expect.stringContaining("Open in Grok Bot"),
+      expect.stringContaining("hidden because"),
+      expect.stringMatching(/^`{4}text/),
+    ]);
+    expect(JSON.stringify([...store])).not.toMatch(
+      /from app|internal|dedicated-test/,
+    );
+    await h.bridge.dispose?.();
+    const next = await withChat(store, { ...direct, key: direct.key + "2" });
+    next.post.mockResolvedValueOnce(
+      transcript(
+        [
+          { ...replyEntry(2, "revision"), updatedSeq: "8" },
+          userEntry(9, "hello"),
+        ],
+        9,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(next.post.mock.calls[0][0]).toBe(
+      base + "/entries?afterUpdatedSeq=7",
+    );
+    expect(next.messages()).toEqual([
+      expect.stringContaining("Updated in Grok Bot"),
+      expect.stringContaining("> hello"),
+    ]);
+    expect(next.emit.mock.calls[0][1][0].kind).toBe("turn.open");
+    expect(next.emit.mock.calls[0][1].at(-1).status).toBe("completed");
+    next.list.mockResolvedValueOnce([]);
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(next.post).toHaveBeenCalledOnce();
+  });
+
+  it("resumes a large import after a failed page and discards a stale poll", async () => {
+    const h = await withChat();
+    for (let seq = 1; seq <= 10; seq++)
+      h.post.mockResolvedValueOnce(
+        transcript([replyEntry(seq, "row " + seq)], 11),
+      );
+    h.post.mockRejectedValueOnce(new Error("connection lost"));
+    await h.sendChat("Connect chat");
+    expect(h.messages()).toHaveLength(10);
+    h.post.mockResolvedValueOnce(transcript([replyEntry(11, "last")], 11));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.post.mock.calls.at(-1)?.[0]).toBe(
+      base + "/entries?afterUpdatedSeq=10",
+    );
+    expect(h.messages()).toHaveLength(11);
+    const pending = Promise.withResolvers<Response>();
+    h.post.mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(12000);
+    h.onChange.mock.calls[0][0]({ bots: config });
+    pending.resolve(transcript([replyEntry(12, "stale")], 12));
+    await tick();
+    expect(h.messages().at(-1)).toBe("last");
+  });
+
+  it("sends only visible text, consumes one matching echo and waits for idle", async () => {
+    const h = await withChat();
+    h.post
+      .mockResolvedValueOnce(transcript())
+      .mockImplementationOnce(receipt)
+      .mockResolvedValueOnce(transcript())
+      .mockResolvedValueOnce(
+        transcript(
+          [
+            userEntry(1, "hello"),
+            userEntry(2, "hello"),
+            replyEntry(3, "progress"),
+          ],
+          3,
+          false,
+        ),
+      )
+      .mockResolvedValueOnce(transcript([replyEntry(4, "done")], 4));
+    await h.sendChat("hello");
+    expect(h.post.mock.calls[1][0]).toBe(base + "/messages");
+    expect(h.body(1)).toEqual({ text: "hello", messageId: expect.any(String) });
+    expect(h.post.mock.calls[1][1]).toMatchObject({
+      redirect: "error",
+      credentials: "omit",
+    });
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(h.messages()).toEqual(["**You · Grok Bot**\n\n> hello", "progress"]);
+    expect(JSON.stringify(h.emit.mock.calls)).not.toContain("turn.boundary");
+    await vi.advanceTimersByTimeAsync(900);
+    expect(h.messages().at(-1)).toBe("done");
+    expect(h.emit.mock.calls.at(-1)?.[1].at(-1).status).toBe("completed");
+  });
+
+  it("ignores old edits for completion and handles a silent run with a normalized echo", async () => {
+    const h = await withChat();
+    h.post
+      .mockResolvedValueOnce(transcript([replyEntry(1, "old")], 1))
+      .mockImplementationOnce(receipt)
+      .mockResolvedValueOnce(transcript([userEntry(2, "one\ntwo")], 2))
+      .mockResolvedValueOnce(
+        transcript([{ ...replyEntry(1, "edited"), updatedSeq: "3" }], 3),
+      )
+      .mockResolvedValueOnce(transcript([], 3, false))
+      .mockResolvedValueOnce(transcript([], 3));
+    await h.sendChat("one\r\ntwo");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.messages()).toEqual(["old", expect.stringContaining("edited")]);
+    expect(JSON.stringify(h.emit.mock.calls)).not.toContain("turn.boundary");
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(h.emit.mock.calls.at(-1)?.[1].at(-1).status).toBe("completed");
+  });
+
+  it("keeps a chat available when its name matches a routine", async () => {
+    const h = await withChat(new Map(), {
+      ...direct,
+      name: "writer",
+      replaces: "",
+    });
+    expect(h.models.map((m) => m.displayName)).toEqual(["writer", "Reader"]);
+  });
+
+  it("gives authenticated tools only the reviewed context until the turn ends", async () => {
+    const h = await withChat();
+    h.post.mockResolvedValueOnce(transcript()).mockImplementationOnce(receipt);
+    await h.sendChat("check @thread:thr_b");
+    const outgoing = h.body(1).text;
+    expect(outgoing).toContain("check [1]");
+    expect(outgoing).not.toMatch(/thr_b|last reply|dedicated-test/);
+    const ref = outgoing.match(/ref-[a-f0-9-]{36}/)[0];
+    expect((await h.context(ref)).excerpts[0].text).toBe("last reply");
+    expect((await h.tool("bb_reply", ref, { text: "forged" })).isError).toBe(
+      true,
+    );
+    await h.bridge.threadStop({
+      threadId: "thr_a",
+      providerThreadId: h.model + ".session",
+      intent: "interrupt",
+      activeTurnId: null,
+    });
+    expect((await h.tool("bb_context", ref)).isError).toBe(true);
+  });
+
+  it("requires consent even without a connector, avoids busy sends and never retries a POST", async () => {
+    const h = await withChat(new Map(), { ...direct, tools: false });
+    h.requestInteraction.mockResolvedValueOnce(answer("cancel"));
+    await h.sendChat("check @memory:mem_1");
+    await h.sendChat(direct.key);
+    expect(h.post).not.toHaveBeenCalled();
+    h.post
+      .mockResolvedValueOnce(transcript([], 0, false))
+      .mockResolvedValueOnce(transcript())
+      .mockRejectedValueOnce(Error(direct.key));
+    await h.sendChat("busy");
+    await h.sendChat("check @memory:mem_1");
+    expect(h.body(2)).toEqual({
+      text: "check [1]\n\n[1] memory\nshort",
+      messageId: expect.any(String),
+    });
+    expect(JSON.stringify(h.emit.mock.calls)).not.toContain(direct.key);
+    expect(JSON.stringify(h.emit.mock.calls)).toContain("may have received");
+    h.list.mockImplementation(async ({ threadIds }) => [
+      {
+        id: threadIds[0],
+        projectId: direct.projectId,
+        providerId: "rebryk-grok-bot",
+        status: "error",
+        archivedAt: null,
+        deletedAt: null,
+        visibility: "visible",
+      },
+    ]);
+    h.post.mockResolvedValueOnce(transcript([replyEntry(1, "late reply")], 1));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.messages()).toEqual(["late reply"]);
+    expect(
+      h.post.mock.calls.filter(([, options]) => options.method === "POST"),
+    ).toHaveLength(1);
   });
 });
