@@ -105,8 +105,8 @@ out like a document, and your pick of the eight macOS accent colors.
 
 ### [Grok Bot](./rebryk-grok-bot)
 
-Choose a personal Grok Bot in BB's model picker. Send a task and receive
-the reply in the same thread. Approve individual thread excerpts, memory
+Choose a personal Grok Bot in BB's model picker. Each bot keeps one BB
+thread across devices. Approve individual thread excerpts, memory
 summaries and questions to linked agents.
 
 ### [Pool Usage](./pool-usage)

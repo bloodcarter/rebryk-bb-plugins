@@ -29,7 +29,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function setup(bots = config) {
+async function setup(bots = config, store = new Map<string, unknown>()) {
   const emit = vi.fn();
   const requestInteraction = vi.fn().mockResolvedValue(answer());
   const modelsChanged = vi.fn();
@@ -44,6 +44,12 @@ async function setup(bots = config) {
     providerId: "test",
   };
   const get = vi.fn(async ({ threadId }) => ({ ...thread, id: threadId }));
+  const providerId = "rebryk-grok-bot";
+  const list = vi.fn(async ({ threadIds }) => [
+    { ...thread, id: threadIds[0], providerId },
+  ]);
+  const hook = vi.fn();
+  const rpc = vi.fn();
   const send = vi
     .fn()
     .mockResolvedValue({ delivery: "sent", messageSequence: 8 });
@@ -96,10 +102,26 @@ async function setup(bots = config) {
   await plugin({
     status: { needsConfiguration },
     settings: { define },
+    storage: {
+      kv: {
+        get: async (key: string) => structuredClone(store.get(key)),
+        set: async (key: string, value: unknown) => store.set(key, value),
+      },
+    },
+    experimental_hooks: { on: hook },
+    rpc: { register: rpc },
     providers: { register },
     http: { route },
     sdk: {
-      threads: { get, send, wait: vi.fn(), message, output },
+      threads: {
+        get,
+        list,
+        send,
+        wait: vi.fn(),
+        message,
+        output,
+        defaultExecutionOptions: async () => ({ model: writer.model }),
+      },
       plugins: { callRpc },
     },
     onDispose: (fn: () => void) => cleanup.push(fn),
@@ -134,8 +156,20 @@ async function setup(bots = config) {
   };
   const body = (index: number) => JSON.parse(post.mock.calls[index][1].body);
   const task = (index = 0) => body(index).task as string;
+  const { botThread } = rpc.mock.calls[0][1];
+  const admit = (threadId: string, model = writer.model, overrides = {}) =>
+    hook.mock.calls[0][1]({
+      thread: {
+        ...thread,
+        id: threadId,
+        providerId,
+        status: "pending",
+        ...overrides,
+      },
+      requestedExecution: { providerId, model },
+    });
   async function start(prompt: string, overrides: Partial<Turn> = {}) {
-    await bridge.turnStart({
+    const turn = {
       threadId: "thr_a",
       providerThreadId: writer.model + ".session",
       input: [text(prompt)],
@@ -149,11 +183,17 @@ async function setup(bots = config) {
         instructions: "never",
       },
       ...overrides,
-    } as Turn);
+    } as Turn;
+    const decision = await admit(turn.threadId, turn.options.model);
+    if (decision.action === "reject") throw new Error(decision.message);
+    await bridge.turnStart(turn);
     await tick();
   }
   return {
     provider,
+    admit,
+    botThread,
+    list,
     bridge,
     emit,
     post,
@@ -247,6 +287,71 @@ describe("Grok Bot", () => {
     expect((await h.tool("bb_context", "0".repeat(64))).isError).toBe(true);
   });
 
+  it("keeps one thread per bot across reloads and key rotation", async () => {
+    const store = new Map<string, unknown>();
+    const h = await setup(config, store);
+    expect(await h.botThread(writer.model)).toBeNull();
+    expect((await h.admit("thr_a")).action).toBe("proceed");
+    const next = await setup(`Writer ${url} new-test-key-12345`, store);
+    expect(await next.botThread(writer.model)).toEqual({
+      threadId: "thr_a",
+      projectId: "local",
+      name: "Writer",
+      onlyBot: true,
+    });
+    expect((await next.admit("thr_a")).action).toBe("proceed");
+    expect(
+      await next.admit("thr_b", writer.model, { projectId: "elsewhere" }),
+    ).toMatchObject({
+      action: "reject",
+      message: expect.stringContaining("thr_a"),
+    });
+    expect(await next.botThread(reader.model)).toBeNull();
+    expect(next.post).not.toHaveBeenCalled();
+  });
+
+  it("releases archived or deleted threads and refuses stale sends", async () => {
+    const h = await setup();
+    await h.admit("thr_a");
+    expect((await h.admit("thr_a", reader.model)).action).toBe("reject");
+    expect(
+      (await h.admit("thr_b", reader.model, { visibility: "hidden" })).action,
+    ).toBe("reject");
+    h.list.mockResolvedValueOnce([]);
+    expect((await h.admit("thr_b")).action).toBe("proceed");
+    expect(h.list).toHaveBeenCalledWith({
+      threadIds: ["thr_a"],
+      archived: false,
+      includeHidden: false,
+      limit: 1,
+    });
+    expect((await h.botThread(writer.model)).threadId).toBe("thr_b");
+    await expect(
+      h.bridge.turnStart({
+        threadId: "thr_a",
+        providerThreadId: writer.model + ".session",
+        options: { model: writer.model },
+      } as Turn),
+    ).rejects.toThrow("existing thread");
+    expect(h.post).not.toHaveBeenCalled();
+  });
+
+  it("prevents a restored thread from claiming a different bot", async () => {
+    const h = await setup();
+    await h.admit("thr_old");
+    h.list.mockResolvedValueOnce([]);
+    await h.admit("thr_new");
+    const restored = { status: "idle" };
+    expect((await h.admit("thr_old", reader.model, restored)).action).toBe(
+      "reject",
+    );
+    expect(await h.botThread(reader.model)).toBeNull();
+    h.list.mockResolvedValueOnce([]);
+    expect((await h.admit("thr_old", writer.model, restored)).action).toBe(
+      "proceed",
+    );
+  });
+
   it("routes visible text only and consumes each ticket once in its own thread", async () => {
     const h = await setup();
     await h.start("", {
@@ -254,13 +359,19 @@ describe("Grok Bot", () => {
     });
     await h.start("other", {
       threadId: "thr_b",
-      providerThreadId: writer.model + ".second",
+      providerThreadId: reader.model + ".second",
+      options: {
+        model: reader.model,
+        permissionMode: "accept-edits",
+        permissionEscalation: "ask",
+      } as Turn["options"],
     });
     const ticket = h.task();
     expect(h.task(1)).not.toEqual(ticket);
     expect(h.body(1).conversation).not.toBe(h.body(0).conversation);
     const [endpoint, request] = h.post.mock.calls[0];
     expect(endpoint).toBe(url);
+    expect(h.post.mock.calls[1][0]).toBe(reader.url);
     expect(request).toMatchObject({
       method: "POST",
       redirect: "error",

@@ -4,10 +4,11 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2024"],
+    "jsx": "react-jsx",
+    "lib": ["ES2024", "DOM"],
     "noEmit": true,
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "src"]
+  "include": ["*.ts", "*.tsx"]
 }

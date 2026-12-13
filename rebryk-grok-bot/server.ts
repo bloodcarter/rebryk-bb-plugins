@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { defineRpcContract } from "@get-bb/plugin-sdk";
 import type {
   BbPluginApi,
   experimental_PluginServerBridge as Bridge,
@@ -54,6 +55,20 @@ export function parseBots(value = "") {
 
 type Bot = ReturnType<typeof parseBots>[number];
 type Tickets = Map<string, Promise<TaskTools | undefined>>;
+
+export const rpcContract = defineRpcContract({
+  botThread: {
+    input: z.string().regex(/^bot-[a-f0-9]{24}$/),
+    output: z
+      .object({
+        threadId: z.string(),
+        projectId: z.string(),
+        name: z.string(),
+        onlyBot: z.boolean(),
+      })
+      .nullable(),
+  },
+});
 
 function sensitive(text: string, bots: Bot[]) {
   return (
@@ -354,6 +369,78 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
   let bots = configuredBots((await settings.get()).bots);
+  const { kv } = bb.storage;
+  const bindings = async () =>
+    (await kv.get<Record<string, string>>("threads")) ?? {};
+
+  async function currentThread(threadId?: string) {
+    if (!threadId) return;
+    const [thread] = await bb.sdk.threads.list({
+      threadIds: [threadId],
+      archived: false,
+      includeHidden: false,
+      limit: 1,
+    });
+    if (thread?.providerId === id) return thread;
+  }
+
+  bb.rpc.register(rpcContract, {
+    async botThread(model) {
+      const bot = bots.find((b) => b.model === model);
+      if (!bot) return null;
+      const thread = await currentThread((await bindings())[model]);
+      return thread
+        ? {
+            threadId: thread.id,
+            projectId: thread.projectId,
+            name: bot.name,
+            onlyBot: bots.length === 1,
+          }
+        : null;
+    },
+  });
+
+  // BB serializes dispatch hooks, including simultaneous creates on two devices.
+  // Rejecting here lets BB discard a duplicate before it starts a turn.
+  bb.experimental_hooks.on(
+    "message.dispatch",
+    async ({ thread, requestedExecution }) => {
+      if (requestedExecution.providerId !== id) return { action: "proceed" };
+      const bot = bots.find((b) => b.model === requestedExecution.model);
+      if (!bot || thread.visibility !== "visible")
+        return {
+          action: "reject",
+          message: "Choose a configured Grok Bot in a visible thread.",
+        };
+      const saved = await bindings();
+      if (saved[bot.model] === thread.id) return { action: "proceed" };
+      const existing = await currentThread(saved[bot.model]);
+      if (existing)
+        return {
+          action: "reject",
+          message: `Continue with ${bot.name} in @thread:${existing.id}. Archive it to start over.`,
+        };
+      // A restored thread may no longer appear in the index. Check its
+      // original bot before letting it claim a currently unbound model.
+      if (
+        Object.values(saved).includes(thread.id) ||
+        (thread.status !== "pending" &&
+          (
+            await bb.sdk.threads.defaultExecutionOptions({
+              threadId: thread.id,
+            })
+          )?.model !== bot.model)
+      )
+        return {
+          action: "reject",
+          message: "This thread belongs to a different Grok Bot.",
+        };
+      saved[bot.model] = thread.id;
+      await kv.set("threads", saved);
+      return { action: "proceed" };
+    },
+  );
+
   const tickets: Tickets = new Map();
   registerMcp(bb, (ticket) => tickets.get(ticket));
   let changed: (() => void) | undefined;
@@ -399,9 +486,13 @@ export default async function plugin(bb: BbPluginApi) {
       },
       async turnStart(turn) {
         const { threadId, providerThreadId } = turn;
+        // BB's Send now can bypass dispatch hooks for a queued message.
+        const saved = await bindings();
         const bot = bots.find((b) => b.model === turn.options.model);
         if (!bot || !providerThreadId.startsWith(bot.model + "."))
           throw new UserError("Start a new thread for a different Grok Bot.");
+        if (saved[bot.model] !== threadId)
+          throw new UserError("Open this bot's existing thread in BB.");
         if (active.has(threadId))
           throw new UserError("A Grok task is already running.");
         const previous = replies.get(threadId);

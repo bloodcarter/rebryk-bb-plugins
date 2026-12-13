@@ -1,6 +1,7 @@
-Pick one of your own Grok Bots in BB's model picker. Send a text request to
-its cloud computer and get one reply in the same thread. The routine can
-also show the reply in Grok. Later edits in Grok do not sync to BB.
+Pick a personal Grok Bot in BB's model picker. Each bot keeps one thread
+across devices. Return to it from **New thread** or the sidebar. Archive
+the thread to start fresh. The bot runs on its cloud computer and can show
+the reply in Grok too. Later edits in Grok do not sync to BB.
 
 ## Share selected context
 
