@@ -10,5 +10,6 @@ gets a new version. Each version is tagged `rebryk-grok-bot/v<version>`.
   the thread to start fresh.
 - Sync chat history and new text in both directions with a dedicated
   Cursor login. Use webhook routines for individual tasks.
-- Select threads across projects with `@`. Approve thread excerpts, memory
-  summaries and questions to other agents per task.
+- Select threads with `@` or paste thread and message links across projects.
+  Approve excerpts, memory summaries and questions to other agents per task.
+  The plugin skips hidden BB reminders.

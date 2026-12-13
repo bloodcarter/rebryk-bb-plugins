@@ -84,11 +84,10 @@ the JSON out of chats and logs.
   before forwarding another agent's message. The plugin checks for common
   credential patterns and hides suspicious replies. It cannot detect all
   secrets. Keep them out of both chats.
-- Type `@` in BB and select a visible, unarchived thread for its latest
-  output. You can choose a thread from another project. The plugin flags
-  this in the preview and asks before sharing. Plain IDs and references from
-  other agents stay within the bot's project. Use `@thread:thr_ID` for
-  the latest output or `@thread:thr_ID#msg=42` for one message.
+- Select a visible, unarchived thread with `@` or paste `@thread:thr_ID` for
+  its latest output. Use `@thread:thr_ID#msg=42` for one message. Both methods
+  work across projects. The plugin flags other projects in the preview and
+  asks before sharing. Other agents can only link threads in the bot's project.
 - Use `@memory:mem_ID` for a summary from the bot's project or global memory.
 - Review up to four excerpts, each up to 1,200 characters plus a truncation
   mark. Approved thread titles and excerpts go with numbered references.

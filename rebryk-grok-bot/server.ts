@@ -153,7 +153,7 @@ function startTask(
   }
 
   async function ask(
-    source: Source & { crossProject: boolean },
+    source: Source & { projectId: string; crossProject: boolean },
     question: string,
   ) {
     const { sdk } = bb;
@@ -238,14 +238,11 @@ function startTask(
   }
 
   async function dispatch(): Promise<TaskTools | undefined> {
-    const { message, sources: references, relayed } = parseInput(turn.input);
+    const input = parseInput(turn.input);
+    const { message, relayed } = input;
     if (sensitive(message, bots))
       throw new UserError("Remove possible credentials before sending.");
-    const { sources, excerpts } = await contextFor(
-      bb.sdk,
-      threadId,
-      references,
-    );
+    const { sources, excerpts } = await contextFor(bb.sdk, threadId, input);
     const data = [
       message,
       ...excerpts.map(
@@ -642,6 +639,18 @@ export default async function plugin(bb: BbPluginApi) {
       },
       async turnStart(turn) {
         const { threadId, providerThreadId } = turn;
+        // A private BB reminder can arrive as a whole turn.
+        if (
+          turn.input.length &&
+          turn.input.every((p) => p.visibility === "agent-only")
+        ) {
+          host.emit(threadId, [
+            { kind: "input.accepted", clientRequestId: turn.clientRequestId },
+            { kind: "turn.open" },
+            { kind: "turn.boundary", status: "completed" },
+          ]);
+          return;
+        }
         // BB's Send now can bypass dispatch hooks for a queued message.
         const saved = await bindings();
         const bot = bots.find((b) => b.model === turn.options.model);

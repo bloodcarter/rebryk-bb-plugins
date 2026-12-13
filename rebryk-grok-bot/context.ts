@@ -30,16 +30,16 @@ export function parseInput(input: Turn["input"]) {
   >();
   let relayed = false;
   for (const part of input) {
+    // BB puts the sender on the first text part, which can be hidden.
+    if (part.type === "text" && /\[bb message from thread:/i.test(part.text))
+      relayed = true;
     if (part.visibility === "agent-only") continue;
     if (part.type !== "text")
       throw new UserError("Grok Bot accepts text only.");
-    // BB prepends a sender line to agent messages. Never send that ID to Grok.
     const text = part.text.replace(
       /^\[bb message from thread:thr_[\w-]+\]\s*/i,
       "",
     );
-    if (text !== part.text || /\[bb message from thread:/i.test(text))
-      relayed = true;
     let boundary = 0;
     for (const { start, end, resource } of [...part.mentions].sort(
       (a, b) => a.start - b.start,
@@ -82,7 +82,7 @@ export function parseInput(input: Turn["input"]) {
               kind: "thread",
               id: thread,
               seq,
-              projectId: relayed ? undefined : selected?.projectId,
+              projectId: selected?.projectId,
             },
       );
       return `[${sources.length}]`;
@@ -103,13 +103,14 @@ export async function targetThread(
   if (
     threadId === sourceId ||
     target?.id !== threadId ||
-    target.projectId !== projectId ||
+    !target.projectId ||
+    (projectId !== undefined && target.projectId !== projectId) ||
     target.visibility !== "visible" ||
     target.archivedAt !== null ||
     target.deletedAt !== null
   ) {
     throw new UserError(
-      "Choose a visible, unarchived thread other than this one. For another project, select it with @ in BB.",
+      "Check the link and choose a visible, unarchived thread other than this one.",
     );
   }
   return target;
@@ -126,8 +127,10 @@ const memoryList = z.object({
   ),
 });
 
-async function readSource(sdk: Sdk, sourceId: string, source: Source) {
-  const { kind, id, seq, projectId } = source;
+async function readText(
+  sdk: Sdk,
+  { kind, id, seq, projectId }: Source & { projectId: string },
+) {
   if (kind === "memory") {
     const { memories } = await sdk.plugins.callRpc({
       pluginId: "memory",
@@ -138,15 +141,10 @@ async function readSource(sdk: Sdk, sourceId: string, source: Source) {
     const memory = memories.find(
       (m) => m.id === id && (m.scope === "global" || m.projectId === projectId),
     );
-    return { text: excerpt(memory?.summary) };
+    return excerpt(memory?.summary);
   }
-  const target = await targetThread(sdk, sourceId, source);
-  const title = target.title?.replace(/\s+/g, " ").slice(0, 120) || undefined;
   if (seq === undefined)
-    return {
-      title,
-      text: excerpt((await sdk.threads.output({ threadId: id })).output),
-    };
+    return excerpt((await sdk.threads.output({ threadId: id })).output);
   const { message } = await sdk.threads.message({
     threadId: id,
     seq,
@@ -158,7 +156,7 @@ async function readSource(sdk: Sdk, sourceId: string, source: Source) {
     message.messageSeq === seq &&
     (message.role === "assistant" || message.initiator === "user")
   )
-    return { title, text: excerpt(message.text) };
+    return excerpt(message.text);
   throw invalid();
 }
 
@@ -173,25 +171,37 @@ export function excerpt(text: string | null | undefined) {
 export async function contextFor(
   sdk: Sdk,
   threadId: string,
-  references: Source[],
+  { sources: references, relayed }: ReturnType<typeof parseInput>,
 ) {
   if (!references.length) return { sources: [], excerpts: [] };
-  const { projectId } = await sdk.threads.get({ threadId });
-  // Only a user's picker selection can name a different project. Pin the
-  // project for the excerpt and any follow-up question to the same agent.
-  const sources = references.map((ref) => ({
-    ...ref,
-    projectId: ref.projectId ?? projectId,
-    crossProject: ref.projectId !== undefined && ref.projectId !== projectId,
-  }));
-  const excerpts = await Promise.all(
-    sources.map(async (source, i) => ({
-      number: i + 1,
-      kind: source.kind,
-      ...(await readSource(sdk, threadId, source)),
-    })),
+  const { projectId: home } = await sdk.threads.get({ threadId });
+  const entries = await Promise.all(
+    references.map(async (ref, i) => {
+      // Pasted links can lose picker metadata. Resolve the project in BB
+      // and pin it for follow-up questions. Agent links stay local.
+      const target =
+        ref.kind === "thread"
+          ? await targetThread(
+              sdk,
+              threadId,
+              relayed ? { ...ref, projectId: home } : ref,
+            )
+          : null;
+      const projectId = target?.projectId ?? home;
+      const source = { ...ref, projectId, crossProject: projectId !== home };
+      const title =
+        target?.title?.replace(/\s+/g, " ").slice(0, 120) || undefined;
+      const text = await readText(sdk, source);
+      return {
+        source,
+        excerpt: { number: i + 1, kind: ref.kind, title, text },
+      };
+    }),
   );
-  return { sources, excerpts };
+  return {
+    sources: entries.map((e) => e.source),
+    excerpts: entries.map((e) => e.excerpt),
+  };
 }
 
 // Render untrusted text literally, including BB embeds and Markdown images.

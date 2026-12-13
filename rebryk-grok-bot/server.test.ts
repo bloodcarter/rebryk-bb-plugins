@@ -367,8 +367,11 @@ describe("Grok Bot", () => {
       h.bridge.turnStart({
         threadId: "thr_a",
         providerThreadId: writer.model + ".session",
-        options: { model: writer.model },
-      } as Turn),
+        clientRequestId: "req",
+        dynamicTools: [],
+        input: [text("stale send")],
+        options: { model: writer.model } as Turn["options"],
+      }),
     ).rejects.toThrow("existing thread");
     expect(h.post).not.toHaveBeenCalled();
   });
@@ -387,6 +390,23 @@ describe("Grok Bot", () => {
     expect((await h.admit("thr_old", writer.model, restored)).action).toBe(
       "proceed",
     );
+  });
+
+  it("completes a hidden BB reminder locally without starting a Grok task", async () => {
+    const h = await setup();
+    await h.start("", {
+      input: [{ ...text("private @thread:thr_b"), visibility: "agent-only" }],
+    });
+    expect(h.emit).toHaveBeenCalledWith("thr_a", [
+      { kind: "input.accepted", clientRequestId: "req" },
+      { kind: "turn.open" },
+      { kind: "turn.boundary", status: "completed" },
+    ]);
+    expect(h.get).not.toHaveBeenCalled();
+    expect(h.requestInteraction).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+    await h.start("next");
+    expect(h.body(0).message).toBe("next");
   });
 
   it("routes visible text only and consumes each ticket once in its own thread", async () => {
@@ -646,13 +666,20 @@ describe("Grok Bot", () => {
   it("blocks stale, hidden and relayed cross-project references before reading", async () => {
     const h = await setup();
     const target = h.otherProject();
-    await h.start("@thread:thr_b");
+    await h.start("[bb message from thread:thr_c]\n@thread:thr_b");
     await h.start("", { input: [picked("proj_elsewhere")] });
     await h.start("", {
       input: [text("[bb message from thread:thr_c]"), picked("proj_notes")],
     });
+    await h.start("", {
+      input: [
+        { ...text("[bb message from thread:thr_c]"), visibility: "agent-only" },
+        text("@thread:thr_b"),
+      ],
+    });
     target.visibility = "hidden";
     await h.start("", { input: [picked("proj_notes")] });
+    await h.start("@thread:thr_b");
     expect(h.output).not.toHaveBeenCalled();
     expect(h.requestInteraction).not.toHaveBeenCalled();
     expect(h.post).not.toHaveBeenCalled();
@@ -667,10 +694,10 @@ describe("Grok Bot", () => {
     expect(sources[1].projectId).toBe("proj_notes");
   });
 
-  it("rechecks the selected project before sending an approved question", async () => {
+  it("pins a pasted thread's project before asking an approved question", async () => {
     const h = await setup();
     const target = h.otherProject();
-    await h.start("", { input: [picked("proj_notes")] });
+    await h.start("@thread:thr_b");
     h.requestInteraction.mockImplementationOnce(async () => {
       target.projectId = "proj_elsewhere";
       return answer();
@@ -681,7 +708,7 @@ describe("Grok Bot", () => {
     expect((await h.context(h.task())).question.status).toBe("unavailable");
   });
 
-  it("fails closed on invalid references, credentials, other projects and cancellations", async () => {
+  it("fails closed on invalid references, credentials, private memories and cancellations", async () => {
     const h = await setup();
     expect(() =>
       parseInput([{ type: "image", url: "file:///image" }]),
@@ -697,11 +724,6 @@ describe("Grok Bot", () => {
       "@memory:mem_1 ".repeat(5),
     ])
       await h.start(prompt);
-    h.get.mockResolvedValueOnce({
-      ...(await h.get({ threadId: "thr_a" })),
-      projectId: "other",
-    });
-    await h.start("@thread:thr_b");
     h.requestInteraction.mockResolvedValueOnce(answer("cancel"));
     await h.start("@thread:thr_b");
     expect(h.post).not.toHaveBeenCalled();
@@ -995,13 +1017,27 @@ describe("Linked Grok Bot chats", () => {
 
   it("gives authenticated tools only the reviewed context until the turn ends", async () => {
     const h = await withChat();
+    h.otherProject();
+    h.requestInteraction.mockResolvedValueOnce(answer("cancel"));
+    await h.sendChat("check @thread:thr_b @thread:thr_b#msg=8");
+    const preview =
+      h.requestInteraction.mock.calls[0][0].payload.questions[0].prompt;
+    expect(preview).toContain("another BB project");
+    expect(preview).toContain("last reply");
+    expect(preview).toContain("exact");
+    expect(h.post).not.toHaveBeenCalled();
     h.post.mockResolvedValueOnce(transcript()).mockImplementationOnce(receipt);
-    await h.sendChat("check @thread:thr_b");
+    await h.sendChat("check @thread:thr_b @thread:thr_b#msg=8");
     const outgoing = h.body(1).text;
-    expect(outgoing).toContain("check [1]");
-    expect(outgoing).not.toMatch(/thr_b|last reply|dedicated-test/);
+    expect(outgoing).toContain("check [1] [2]");
+    expect(outgoing).not.toMatch(
+      /thr_b|proj_notes|last reply|exact|dedicated-test/,
+    );
     const ref = outgoing.match(/ref-[a-f0-9-]{36}/)[0];
-    expect((await h.context(ref)).excerpts[0].text).toBe("last reply");
+    expect((await h.context(ref)).excerpts).toEqual([
+      { number: 1, kind: "thread", text: "last reply" },
+      { number: 2, kind: "thread", text: "exact" },
+    ]);
     expect((await h.tool("bb_reply", ref, { text: "forged" })).isError).toBe(
       true,
     );
