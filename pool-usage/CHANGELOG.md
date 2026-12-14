@@ -3,6 +3,15 @@
 Newest version first. [Releases](../README.md#releases) explains when a change
 gets a new version. Each version is tagged `pool-usage/v<version>`.
 
+## 0.2.8 (2026-12-15)
+
+- Pool Usage now shows providers whose usage sources report only model-scoped
+  windows (such as Antigravity's Gemini and Claude 5h/7d buckets) instead of
+  dropping them when no account-wide window is present, and infers 5h, daily,
+  and weekly window lengths for custom-kind windows.
+- Slightly tightened footer button spacing when three or more providers are
+  shown side by side.
+
 ## 0.2.7 (2026-11-15)
 
 - Pool Usage counts every Account Pooler account again. Newer Account Pooler

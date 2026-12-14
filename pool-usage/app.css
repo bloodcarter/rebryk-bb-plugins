@@ -44,6 +44,12 @@ li[data-pool-usage-anchor] {
   cursor: pointer;
 }
 
+/* Keep 3+ providers comfortable alongside the footer icons. */
+.pool-usage-footer:has(> :nth-child(3)) .pool-usage-button {
+  gap: 3px;
+  padding: 0 4px;
+}
+
 .pool-usage-button:hover {
   background: var(--sidebar-accent, var(--accent));
   color: var(--sidebar-foreground, var(--foreground));

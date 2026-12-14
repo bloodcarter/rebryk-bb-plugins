@@ -96,6 +96,8 @@ const sourceListSchema = z.object({
 
 const sourceWindowSchema = z.object({
   kind: z.enum(["five-hour", "daily", "weekly", "custom"]).catch("custom"),
+  id: z.string().optional().catch(undefined),
+  label: z.string().optional().catch(undefined),
   usedPercent: z.number(),
   resetsAt: z.string().nullable().catch(null),
   /** The model family the window limits; null for all models. */
@@ -429,11 +431,25 @@ const WINDOW_MINUTES = {
   custom: null,
 } as const;
 
+const FIVE_HOUR_WINDOW = /(?:^|[\s·_-])(?:5h|five[- ]?hour)(?:$|[\s·_-])/iu;
+const DAILY_WINDOW = /(?:^|[\s·_-])(?:1d|24h|daily)(?:$|[\s·_-])/iu;
+const WEEKLY_WINDOW = /(?:^|[\s·_-])(?:7d|weekly|seven[- ]?day)(?:$|[\s·_-])/iu;
+
+function sourceWindowMinutes(window: SourceWindow): number | null {
+  const known = WINDOW_MINUTES[window.kind];
+  if (known !== null) return known;
+  const hint = `${window.id ?? ""} ${window.label ?? ""}`;
+  if (FIVE_HOUR_WINDOW.test(hint)) return 300;
+  if (DAILY_WINDOW.test(hint)) return 1_440;
+  if (WEEKLY_WINDOW.test(hint)) return 10_080;
+  return null;
+}
+
 function sourceWindow(window: SourceWindow): UsageWindow {
   const resetAt =
     window.resetsAt === null ? Number.NaN : Date.parse(window.resetsAt);
   return {
-    minutes: WINDOW_MINUTES[window.kind],
+    minutes: sourceWindowMinutes(window),
     utilization: window.usedPercent / 100,
     resetAt: Number.isFinite(resetAt) ? resetAt : null,
     rejected: false,
@@ -471,10 +487,12 @@ export function sourceAccount(
     return { ...account, offline: "login error", windows: [] };
   }
   if (usage.status !== "ok") return null;
-  // A model's own window limits only that model.
-  const windows = usage.windows
-    .filter(({ model }) => model === null)
-    .map(sourceWindow);
+  // Prefer account-wide windows; fall back to all reported windows for
+  // providers (such as Antigravity) that report only model-scoped buckets.
+  const overall = usage.windows.filter(({ model }) => model === null);
+  const windows = (overall.length > 0 ? overall : usage.windows).map(
+    sourceWindow,
+  );
   return windows.length === 0 ? null : { ...account, offline: null, windows };
 }
 

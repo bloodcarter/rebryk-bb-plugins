@@ -371,6 +371,73 @@ describe("sourceAccount", () => {
     expect(sourceAccount("a", "cursor", plan("ultra"))?.weight).toBe(1);
   });
 
+  it("uses model-scoped windows and infers custom lengths when no overall window exists", () => {
+    const antigravity = sourceAccount("a", "antigravity", {
+      status: "ok",
+      plan: { id: "g1-ultra-tier", multiplier: null },
+      windows: [
+        {
+          kind: "custom",
+          id: "gemini-5h",
+          label: "Gemini · 5h",
+          usedPercent: 12,
+          resetsAt: "2026-01-01T05:00:00.000Z",
+          model: "gemini",
+        },
+        {
+          kind: "custom",
+          id: "gemini-weekly",
+          label: "Gemini · 7d",
+          usedPercent: 25,
+          resetsAt: "2026-01-07T00:00:00.000Z",
+          model: "gemini",
+        },
+        {
+          kind: "custom",
+          id: "claude-daily",
+          label: "Claude · 1d",
+          usedPercent: 5,
+          resetsAt: null,
+          model: "claude",
+        },
+        {
+          kind: "custom",
+          id: "credits",
+          label: "Monthly credits",
+          usedPercent: 10,
+          resetsAt: null,
+          model: "other",
+        },
+      ],
+    });
+
+    expect(antigravity).toEqual({
+      id: "a",
+      provider: "antigravity",
+      weight: 1,
+      disabled: false,
+      offline: null,
+      heldUntil: null,
+      blocked: false,
+      windows: [
+        {
+          minutes: 300,
+          utilization: 0.12,
+          resetAt: Date.parse("2026-01-01T05:00:00.000Z"),
+          rejected: false,
+        },
+        {
+          minutes: 10_080,
+          utilization: 0.25,
+          resetAt: Date.parse("2026-01-07T00:00:00.000Z"),
+          rejected: false,
+        },
+        { minutes: 1_440, utilization: 0.05, resetAt: null, rejected: false },
+        { minutes: null, utilization: 0.1, resetAt: null, rejected: false },
+      ],
+    });
+  });
+
   it("flags an expired login and skips anything unreadable", () => {
     expect(
       sourceAccount("a", "codex", { ...usage, status: "expired" }),
