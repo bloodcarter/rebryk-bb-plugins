@@ -876,13 +876,22 @@ export default function plugin(bb: BbPluginApi): void {
   });
 
   const readSources = createSourceReader(bb);
-  const secretsDir = path.join(
-    bb.server.experimental_dataDir,
-    "plugins",
-    POOL_PLUGIN_ID,
-    "secrets",
-    "accounts",
-  );
+  const accountDirs = [
+    path.join(
+      bb.server.experimental_dataDir,
+      "plugins",
+      POOL_PLUGIN_ID,
+      "files",
+      "accounts",
+    ),
+    path.join(
+      bb.server.experimental_dataDir,
+      "plugins",
+      POOL_PLUGIN_ID,
+      "secrets",
+      "accounts",
+    ),
+  ];
   const resetCache = new Map<
     string,
     { readAt: number; value: Promise<AccountResets | null> }
@@ -914,6 +923,21 @@ export default function plugin(bb: BbPluginApi): void {
     return plans;
   }
 
+  async function readStoredLogin(accountId: string): Promise<Json> {
+    for (const dir of accountDirs) {
+      try {
+        return JSON.parse(
+          await readFile(path.join(dir, `account-${accountId}.json`), "utf8"),
+        );
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+        // The parser's message would quote the file, which holds the token.
+        throw new Error("no readable stored login");
+      }
+    }
+    throw new Error("no readable stored login");
+  }
+
   /**
    * Headers with the access token Account Pooler stores for the account.
    * The token is never refreshed, since Account Pooler owns the refresh
@@ -923,18 +947,7 @@ export default function plugin(bb: BbPluginApi): void {
     account: PoolAccount,
   ): Promise<Record<string, string>> {
     if (!/^[\w-]+$/u.test(account.id)) throw new Error("unexpected account id");
-    let secret: Json;
-    try {
-      secret = JSON.parse(
-        await readFile(
-          path.join(secretsDir, `account-${account.id}.json`),
-          "utf8",
-        ),
-      );
-    } catch {
-      // The parser's message would quote the file, which holds the token.
-      throw new Error("no readable stored login");
-    }
+    const secret = await readStoredLogin(account.id);
     const { kind, accessToken, expiresAt } = secret ?? {};
     if (
       kind !== "oauth" ||

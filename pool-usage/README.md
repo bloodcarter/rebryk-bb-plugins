@@ -72,7 +72,8 @@ bb plugin disable provider-usage
   `api.anthropic.com/api/oauth/usage` for Claude, and
   `chatgpt.com/backend-api/wham/usage` and its `rate-limit-reset-credits` for
   Codex. The plugin's server calls them with the access tokens Account Pooler
-  stores for its enabled accounts, under `plugins/account-pool/secrets` in BB's
+  stores for its enabled accounts, under `plugins/account-pool/files/accounts`
+  (or `plugins/account-pool/secrets/accounts` on older bb versions) in BB's
   data directory. Claude reports resets only to Claude Code, so the Claude
   request identifies itself as the installed Claude Code version.
 - The reset worth spending first frees the most capacity over the next week.

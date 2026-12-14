@@ -3,6 +3,13 @@
 Newest version first. [Releases](../README.md#releases) explains when a change
 gets a new version. Each version is tagged `pool-usage/v<version>`.
 
+## 0.2.8 (2026-12-15)
+
+- Pool Usage reads Account Pooler's stored logins from
+  `plugins/account-pool/files/accounts` (with a fallback to the older
+  `secrets/accounts` path), restoring available manual resets on bb 0.51 and
+  later.
+
 ## 0.2.7 (2026-11-15)
 
 - Pool Usage counts every Account Pooler account again. Newer Account Pooler

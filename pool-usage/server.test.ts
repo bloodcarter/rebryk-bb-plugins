@@ -474,20 +474,21 @@ describe("plugin", () => {
   async function storeLogins(
     accounts: readonly PoolAccount[],
     expiresAt = Date.now() + 60 * 60_000,
+    folder: "files" | "secrets" = "files",
   ) {
     const dataDir = await mkdtemp(path.join(tmpdir(), "pool-usage-"));
     dataDirs.push(dataDir);
-    const secretsDir = path.join(
+    const accountsDir = path.join(
       dataDir,
       "plugins",
       "account-pool",
-      "secrets",
+      folder,
       "accounts",
     );
-    await mkdir(secretsDir, { recursive: true });
+    await mkdir(accountsDir, { recursive: true });
     for (const { id } of accounts) {
       await writeFile(
-        path.join(secretsDir, `account-${id}.json`),
+        path.join(accountsDir, `account-${id}.json`),
         JSON.stringify({
           kind: "oauth",
           accessToken: "access-token",
@@ -497,7 +498,7 @@ describe("plugin", () => {
       );
     }
     // bb's hub tokens, which aren't the plugin's to read.
-    await writeFile(path.join(secretsDir, "hub-token-host_1.json"), "{}");
+    await writeFile(path.join(accountsDir, "hub-token-host_1.json"), "{}");
     return dataDir;
   }
 
@@ -850,6 +851,27 @@ describe("plugin", () => {
     ).rejects.toThrow("Couldn't reach Account Pooler. Nothing was used.");
 
     expect(fetch).not.toHaveBeenCalled();
+    await harness.lifecycle.dispose();
+  });
+
+  it("reads resets from Account Pooler's legacy secrets directory on older bb", async () => {
+    const accounts = [pooledCodex()];
+    vi.stubGlobal("fetch", codexWithReset());
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "pool-usage",
+      dataDir: await storeLogins(accounts, Date.now() + 60 * 60_000, "secrets"),
+      sdk: { plugins: { callRpc: poolerRpc(accounts) } },
+    });
+    await plugin(bb);
+
+    const result = (await harness.behavior.callRpc(
+      "usage_get",
+    )) as UsageSnapshot;
+
+    expect(result.accounts[0]).toMatchObject({
+      availableResets: 1,
+      reset: { expiresAt: Date.parse(credit.expires_at), clears: null },
+    });
     await harness.lifecycle.dispose();
   });
 
