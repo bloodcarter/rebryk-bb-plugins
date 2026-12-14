@@ -199,11 +199,12 @@ It cannot reliably identify private information in text.
   in BB. For a new agent, use `bb_thread_read` with the child's `threadId`
   for progress and answers.
 
-Clear the setting to revoke project access. Archiving or deleting the
-linked thread also blocks access. Any plugin settings change or reload
-cancels pending approvals and clears request IDs. Agents already started
-continue until they finish or you stop them in BB. Other projects still
-require individual approval for shared excerpts.
+Clear **BB project tools for Grok** to revoke access, cancel pending
+approvals and clear request IDs. Archiving or deleting the linked thread
+also blocks access. Adding a chat leaves pending requests intact. Other
+settings changes and plugin reloads cancel them and clear request IDs.
+Agents already started continue until they finish or you stop them in BB.
+Sharing excerpts from other projects still requires individual approval.
 
 ## Webhook routines
 
@@ -245,8 +246,9 @@ that already started can keep running in Grok and consume usage.
 A routine receives an opaque conversation ID, message and private task
 ticket. The connector accepts one `bb_reply` of up to 16,000 characters.
 The plugin keeps the previous answer in memory for up to 100 threads.
-Stopping, changing settings or reloading clears this context. Archive the
-thread to start a new one. Changing the name or URL creates a new link.
+Adding a chat preserves this context. Stopping the task, changing other
+settings or reloading the plugin clears it. Archive the thread to start a
+new one. Changing the name or URL creates a new link.
 
 ## Development
 
